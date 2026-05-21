@@ -1,0 +1,108 @@
+"""
+shared/db/session.py
+
+Async SQLAlchemy session factory with tenant-scoped RLS support.
+ADR-005: multi-tenancy from initialization.
+
+Every database session sets the Postgres session variable
+app.current_tenant_id so RLS policies activate automatically
+on all tables that have them enabled.
+
+Usage in a FastAPI route:
+    @router.get("/documents")
+    async def list_documents(
+        tenant_id: uuid.UUID = Depends(get_tenant_id),
+        db: AsyncSession = Depends(get_db(tenant_id)),
+    ):
+        result = await db.execute(select(Document))  # RLS filters automatically
+        ...
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import AsyncGenerator, Optional
+
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy import text
+
+
+class Base(DeclarativeBase):
+    """
+    Base class for all ORM models.
+    All models that contain tenant-owned data MUST include:
+        tenant_id: Mapped[uuid.UUID] = mapped_column(
+            UUID, ForeignKey("tenants.id"), nullable=False, index=True
+        )
+    ADR-005: no exceptions.
+    """
+    pass
+
+
+# Module-level engine — initialized at service startup
+_engine = None
+_session_factory = None
+
+
+def init_db(database_url: str, echo: bool = False):
+    """Initialize the engine and session factory. Call once at startup."""
+    global _engine, _session_factory
+    _engine = create_async_engine(
+        database_url,
+        echo=echo,
+        pool_size=10,
+        max_overflow=20,
+        pool_pre_ping=True,
+    )
+    _session_factory = async_sessionmaker(
+        bind=_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+
+
+async def get_db(
+    tenant_id: Optional[uuid.UUID] = None
+) -> AsyncGenerator[AsyncSession, None]:
+    """
+    FastAPI dependency that yields a tenant-scoped DB session.
+
+    If tenant_id is provided, sets app.current_tenant_id so
+    Postgres RLS policies activate on all queries in this session.
+
+    Typical usage:
+        from fastapi import Depends
+        from shared.middleware.tenant import get_tenant_id
+        from shared.db.session import get_db
+
+        @router.get("/items")
+        async def list_items(
+            tenant_id: uuid.UUID = Depends(get_tenant_id),
+            db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+        ):
+            ...
+
+    For convenience, use the tenant_db dependency below instead.
+    """
+    if _session_factory is None:
+        raise RuntimeError("Database not initialized. Call init_db() at startup.")
+
+    async with _session_factory() as session:
+        if tenant_id is not None:
+            # Activate RLS for this session
+            await session.execute(
+                text("SET LOCAL app.current_tenant_id = :tid"),
+                {"tid": str(tenant_id)},
+            )
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
