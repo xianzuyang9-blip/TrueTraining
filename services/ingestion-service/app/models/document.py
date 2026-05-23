@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import Optional, TYPE_CHECKING
 
 from shared.db.session import Base
 from sqlalchemy import BigInteger, DateTime, ForeignKey, String, Text, func
@@ -29,8 +29,8 @@ class Document(Base):
     status: Mapped[str] = mapped_column(
         String(32), default="uploaded", nullable=False, index=True,
     )
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    uploaded_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(

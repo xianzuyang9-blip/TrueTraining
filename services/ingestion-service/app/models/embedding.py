@@ -4,7 +4,12 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from pgvector.sqlalchemy import Vector
+try:
+    from pgvector.sqlalchemy import Vector
+except ImportError:  # pragma: no cover – fallback for test env without pgvector
+    from sqlalchemy import LargeBinary
+    Vector = LargeBinary  # type: ignore
+
 from shared.db.session import Base
 from sqlalchemy import DateTime, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import UUID

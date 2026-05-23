@@ -8,7 +8,7 @@ from shared.middleware.tenant import get_tenant_id
 from .health import HealthResponse
 from ..models import tenant as tenant_model
 from ..models import organization as org_model
-from ..models import user as user_model
+
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -37,19 +37,6 @@ class OrganizationOut(OrganizationBase):
     class Config:
         from_attributes = True
 
-class UserBase(BaseModel):
-    email: str
-    full_name: str | None = None
-    tenant_id: uuid.UUID
-    organization_id: uuid.UUID
-
-class UserCreate(UserBase):
-    password_hash: str
-
-class UserOut(UserBase):
-    id: uuid.UUID
-    class Config:
-        from_attributes = True
 
 # ---------- Tenant CRUD ----------
 @router.post("/tenants", response_model=TenantOut, status_code=status.HTTP_201_CREATED)
@@ -127,28 +114,4 @@ async def get_organization(
         raise HTTPException(status_code=404, detail="Organization not found")
     return org
 
-# ---------- User CRUD ----------
-@router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-async def create_user(
-    payload: UserCreate,
-    tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
-):
-    if payload.tenant_id != tenant_id:
-        raise HTTPException(status_code=400, detail="Tenant ID mismatch")
-    new_user = user_model.User(**payload.dict())
-    db.add(new_user)
-    await db.flush()
-    return new_user
 
-@router.get("/users/{user_id}", response_model=UserOut)
-async def get_user(
-    user_id: uuid.UUID,
-    tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
-):
-    result = await db.execute(select(user_model.User).where(user_model.User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    return user

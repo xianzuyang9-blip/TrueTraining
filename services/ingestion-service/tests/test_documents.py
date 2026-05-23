@@ -2,6 +2,8 @@ import uuid
 import pytest
 from httpx import AsyncClient
 from fastapi import FastAPI
+import sys, os
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from app.main import app as ingestion_app
 from shared.db.session import init_db
 from shared.middleware.tenant import TenantMiddleware

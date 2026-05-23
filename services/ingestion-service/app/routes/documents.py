@@ -1,7 +1,7 @@
 import os
 import uuid
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Query
 from fastapi.responses import FileResponse
@@ -9,8 +9,8 @@ from pydantic import BaseModel
 from sqlalchemy import select, insert, update, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
+from ..celery_worker import process_document_task
 from ..models.document import Document
 from ..models.chunk import DocumentChunk
 from ..models.embedding import DocumentEmbedding
@@ -35,10 +35,11 @@ class DocumentOut(BaseModel):
     size_bytes: int
     storage_path: str
     status: str
-    error_message: str | None = None
-    uploaded_by: uuid.UUID | None = None
+    error_message: Optional[str] = None
+    uploaded_by: Optional[uuid.UUID] = None
     created_at: str
     updated_at: str
+
     class Config:
         from_attributes = True
 
@@ -47,7 +48,8 @@ class ChunkOut(BaseModel):
     document_id: uuid.UUID
     chunk_index: int
     content: str
-    token_count: int | None = None
+    token_count: Optional[int] = None
+
     class Config:
         from_attributes = True
 
@@ -196,9 +198,13 @@ async def upload_document(
         status="uploaded",
     )
     await db.execute(stmt)
-    # Process synchronously (no background task) – this will extract text,
-    # chunk, create embeddings and update the document status.
-    await _process_document(doc_id, tenant_id, storage_path, file.content_type)
+    # Enqueue background processing via Celery – the task will
+    # extract text, chunk, embed and update the document status.
+    if hasattr(process_document_task, "delay"):
+        process_document_task.delay(str(doc_id), str(tenant_id), storage_path, file.content_type)
+    else:
+        # Fallback for environments without Celery – run synchronously
+        process_document_task(str(doc_id), str(tenant_id), storage_path, file.content_type)
     await db.commit()
     return DocumentCreateResponse(id=doc_id, status="uploaded", filename=file.filename)
 
