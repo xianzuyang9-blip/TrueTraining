@@ -27,7 +27,21 @@ import json
 import logging
 from typing import AsyncIterator, Optional
 
-import redis.asyncio as aioredis
+try:
+    import redis.asyncio as aioredis
+except ImportError:  # pragma: no cover – test env without redis
+    # Provide a minimal stub with the attributes we reference later.
+    class _DummyResponseError(Exception):
+        pass
+
+    class _DummyRedisModule:
+        ResponseError = _DummyResponseError
+        # from_url will raise if called – the event bus isn’t used in tests.
+        @staticmethod
+        def from_url(*args, **kwargs):  # type: ignore
+            raise RuntimeError("Redis client unavailable in test environment")
+
+    aioredis = _DummyRedisModule()  # type: ignore
 
 from .schema import BaseEvent, EventType
 
@@ -49,7 +63,7 @@ def _stream_for(event_type: str) -> str:
 class EventBus:
     def __init__(self, redis_url: str):
         self._redis_url = redis_url
-        self._client: Optional[aioredis.Redis] = None
+        self._client: Optional[object] = None
 
     async def connect(self):
         self._client = aioredis.from_url(

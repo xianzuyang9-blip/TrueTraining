@@ -51,12 +51,12 @@ class EventType(str, Enum):
     DOCUMENT_INDEXED        = "ingestion.document.indexed"
     DOCUMENT_FAILED         = "ingestion.document.failed"
 
-    # --- ESE Orchestrator ---
-    ANALYSIS_REQUESTED      = "ese.analysis.requested"
-    ANALYSIS_STARTED        = "ese.analysis.started"
-    ANALYSIS_COMPLETED      = "ese.analysis.completed"
-    ANALYSIS_FAILED         = "ese.analysis.failed"
-    AGENT_TURN_COMPLETED    = "ese.agent.turn_completed"
+    # --- Analysis ---
+    ANALYSIS_REQUESTED      = "analysis.requested"
+    ANALYSIS_STARTED        = "analysis.started"
+    ANALYSIS_COMPLETED      = "analysis.completed"
+    ANALYSIS_FAILED         = "analysis.failed"
+    AGENT_TURN_COMPLETED    = "analysis.agent.turn_completed"
 
     # --- Governance ---
     AUDIT_EVENT_RECORDED    = "governance.audit.recorded"
