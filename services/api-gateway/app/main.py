@@ -1,0 +1,259 @@
+"""
+API Gateway - Main Application Entry Point.
+
+The API Gateway routes requests to the appropriate services and orchestrates
+the full document-to-training pipeline.
+"""
+
+from __future__ import annotations
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Dict, Any
+
+import httpx
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from shared.middleware.tenant import TenantMiddleware
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(os.getenv("SERVICE_NAME", "api-gateway"))
+
+# Service URLs (from environment variables)
+SERVICES = {
+    "auth": os.getenv("AUTH_SERVICE_URL", "http://auth-service:8001"),
+    "workspace": os.getenv("WORKSPACE_SERVICE_URL", "http://workspace-service:8002"),
+    "ingestion": os.getenv("INGESTION_SERVICE_URL", "http://ingestion-service:8003"),
+    "analysis": os.getenv("ANALYSIS_ENGINE_URL", "http://analysis-engine:8004"),
+    "curriculum": os.getenv("CURRICULUM_ENGINE_URL", "http://curriculum-engine:8005"),
+    "pedagogy": os.getenv("PEDAGOGY_ENGINE_URL", "http://pedagogy-engine:8006"),
+    "quiz": os.getenv("QUIZ_ENGINE_URL", "http://quiz-engine:8007"),
+    "renderer": os.getenv("MODULE_RENDERER_URL", "http://module-renderer:8008"),
+    "governance": os.getenv("GOVERNANCE_SERVICE_URL", "http://governance-service:8009"),
+    "notification": os.getenv("NOTIFICATION_SERVICE_URL", "http://notification-service:8010"),
+}
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("%s starting up", os.getenv("SERVICE_NAME"))
+    yield
+    logger.info("%s shut down", os.getenv("SERVICE_NAME"))
+
+app = FastAPI(
+    title=f"True Training — {os.getenv('SERVICE_NAME', 'api-gateway')}",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(TenantMiddleware)
+
+# =============================================================
+# Health Check
+# =============================================================
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "service": "api-gateway"}
+
+# =============================================================
+# Pipeline Orchestration Endpoint
+# =============================================================
+
+@app.post("/pipeline/ingest-and-generate")
+async def ingest_and_generate_pipeline(
+    request: Request,
+):
+    """
+    Orchestrate the full document-to-training pipeline.
+    
+    This endpoint:
+    1. Ingests the document (upload, chunk, embed).
+    2. Triggers analysis (summarizer, concept mapper, quiz generator).
+    3. Generates curriculum from analysis results.
+    4. Generates lessons from curriculum.
+    5. Generates quizzes from lessons.
+    6. Assembles the final training package.
+    7. Returns the package download URL.
+    
+    Request body:
+    {
+        "document_id": "uuid",  // Optional: if already ingested
+        "file": ...             // Optional: file upload
+        "target_audience": "general",
+        "duration_hours": 8
+    }
+    
+    Response:
+    {
+        "pipeline_id": "uuid",
+        "status": "completed",
+        "training_package_id": "uuid",
+        "download_url": "/packages/{id}/download"
+    }
+    """
+    # Parse request
+    body = await request.json()
+    document_id = body.get("document_id")
+    target_audience = body.get("target_audience", "general")
+    duration_hours = body.get("duration_hours")
+    
+    if not document_id:
+        raise HTTPException(status_code=400, detail="document_id is required")
+    
+    # Step 1: Trigger Analysis
+    logger.info("Step 1: Triggering analysis for document %s", document_id)
+    async with httpx.AsyncClient() as client:
+        analysis_response = await client.post(
+            f"{SERVICES['analysis']}/analyses",
+            json={
+                "document_id": document_id,
+                "agents": ["summarizer", "concept_mapper", "quiz_generator"],
+                "target_audience": target_audience,
+            },
+        )
+    
+    if analysis_response.status_code != 201:
+        raise HTTPException(status_code=502, detail=f"Analysis failed: {analysis_response.text}")
+    
+    analysis_data = analysis_response.json()
+    analysis_id = analysis_data["id"]
+    logger.info("Analysis completed: %s", analysis_id)
+    
+    # Step 2: Generate Curriculum
+    logger.info("Step 2: Generating curriculum from analysis %s", analysis_id)
+    async with httpx.AsyncClient() as client:
+        curriculum_response = await client.post(
+            f"{SERVICES['curriculum']}/curricula",
+            json={
+                "source_analysis_id": analysis_id,
+                "target_audience": target_audience,
+                "duration_hours": duration_hours,
+            },
+        )
+    
+    if curriculum_response.status_code != 201:
+        raise HTTPException(status_code=502, detail=f"Curriculum generation failed: {curriculum_response.text}")
+    
+    curriculum_data = curriculum_response.json()
+    curriculum_id = curriculum_data["id"]
+    logger.info("Curriculum generated: %s", curriculum_id)
+    
+    # Step 3: Generate Lessons
+    logger.info("Step 3: Generating lessons from curriculum %s", curriculum_id)
+    async with httpx.AsyncClient() as client:
+        lessons_response = await client.post(
+            f"{SERVICES['pedagogy']}/lessons",
+            json={"curriculum_id": curriculum_id},
+        )
+    
+    if lessons_response.status_code != 201:
+        raise HTTPException(status_code=502, detail=f"Lesson generation failed: {lessons_response.text}")
+    
+    lessons_data = lessons_response.json()
+    lesson_set_id = lessons_data["id"]
+    logger.info("Lessons generated: %s", lesson_set_id)
+    
+    # Step 4: Generate Quizzes
+    logger.info("Step 4: Generating quizzes from lessons %s", lesson_set_id)
+    async with httpx.AsyncClient() as client:
+        quizzes_response = await client.post(
+            f"{SERVICES['quiz']}/quizzes",
+            json={"lesson_set_id": lesson_set_id},
+        )
+    
+    if quizzes_response.status_code != 201:
+        raise HTTPException(status_code=502, detail=f"Quiz generation failed: {quizzes_response.text}")
+    
+    quizzes_data = quizzes_response.json()
+    quiz_set_id = quizzes_data["id"]
+    logger.info("Quizzes generated: %s", quiz_set_id)
+    
+    # Step 5: Assemble Training Package
+    logger.info("Step 5: Assembling training package")
+    async with httpx.AsyncClient() as client:
+        package_response = await client.post(
+            f"{SERVICES['renderer']}/packages",
+            json={
+                "curriculum_id": curriculum_id,
+                "lesson_set_id": lesson_set_id,
+                "quiz_set_id": quiz_set_id,
+                "source_document": f"document-{document_id}",
+                "format": "json",
+            },
+        )
+    
+    if package_response.status_code != 201:
+        raise HTTPException(status_code=502, detail=f"Package assembly failed: {package_response.text}")
+    
+    package_data = package_response.json()
+    package_id = package_data["id"]
+    logger.info("Training package assembled: %s", package_id)
+    
+    # Step 6: Return result
+    return {
+        "pipeline_id": analysis_id,  // Using analysis_id as pipeline_id
+        "status": "completed",
+        "analysis_id": analysis_id,
+        "curriculum_id": curriculum_id,
+        "lesson_set_id": lesson_set_id,
+        "quiz_set_id": quiz_set_id,
+        "training_package_id": package_id,
+        "download_url": f"{SERVICES['renderer']}/packages/{package_id}/download",
+    }
+
+# =============================================================
+# Proxy Routes (for direct service access)
+# =============================================================
+
+@app.api_route("/ingestion/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_ingestion(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["ingestion"], path)
+
+@app.api_route("/analysis/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_analysis(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["analysis"], path)
+
+@app.api_route("/curriculum/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_curriculum(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["curriculum"], path)
+
+@app.api_route("/pedagogy/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_pedagogy(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["pedagogy"], path)
+
+@app.api_route("/quiz/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_quiz(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["quiz"], path)
+
+@app.api_route("/renderer/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_renderer(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["renderer"], path)
+
+async def _proxy_request(request: Request, service_url: str, path: str):
+    """Proxy request to backend service."""
+    async with httpx.AsyncClient() as client:
+        # Forward the request
+        url = f"{service_url}/{path}"
+        headers = {key: value for key, value in request.headers.items() if key.lower() not in ["host", "content-length"]}
+        
+        try:
+            response = await client.request(
+                method=request.method,
+                url=url,
+                headers=headers,
+                content=await request.body(),
+                params=request.query_params,
+            )
+            
+            return JSONResponse(
+                status_code=response.status_code,
+                content=response.json() if response.content else {},
+                headers=dict(response.headers),
+            )
+        except httpx.HTTPError as e:
+            raise HTTPException(status_code=502, detail=f"Service unavailable: {str(e)}")
