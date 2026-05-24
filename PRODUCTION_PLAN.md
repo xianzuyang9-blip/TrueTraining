@@ -10,7 +10,7 @@ This document outlines the step‑by‑step plan to evolve the current codebase 
 |--------|------|-------------------|
 | **1️⃣ Multi‑Tenant Foundations** | Secure data isolation via PostgreSQL RLS. | Tenant middleware, `get_db(tenant_id)` helper, tenant‑scoped models. |
 | **2️⃣ Document Ingestion & Chunking** | Accept PDF/DOCX/TXT/Images, split into searchable chunks, generate embeddings. | Upload API, background worker, chunking logic, pgvector store, search endpoint. |
-| **3️⃣ ESE Orchestrator** | Run multiple analysis agents (summarizer, quiz generator, concept map) and merge results. | Orchestrator API, event‑driven workflow (Redis Streams), agent interface, persisted `analysis` & `agent_turn` tables. |
+| **3️⃣ Analysis Engine** | Run multiple analysis agents (summarizer, quiz generator, concept map) and merge results. | Orchestrator API, event‑driven workflow (Redis Streams), agent interface, persisted `analysis` & `agent_turn` tables. |
 | **4️⃣ Governance & Policy** | Enforce content policies, audit trails, compliance. | Policy engine DSL, audit logging, violation handling. |
 | **5️⃣ Notification Service** | Inform tenants when analyses complete. | Email (SendGrid), webhook, SSE/WS for UI. |
 | **6️⃣ Front‑End Training Module** | Interactive UI for lessons, quizzes, flashcards. | React/Next.js SPA, JWT auth, tenant branding, progress dashboard. |
@@ -26,7 +26,7 @@ This document outlines the step‑by‑step plan to evolve the current codebase 
 |------|----------|------------|---------------------|
 | **Phase 0 – Stabilisation** | 1 wk | Unit‑test coverage ≥ 80 %; CI pipeline; Docker‑Compose dev environment. | All tests pass on every PR; dev cluster reachable. |
 | **Phase 1 – Core Ingestion & Embeddings** | 3 wks | `/documents` upload endpoint; async worker for text extraction, chunking, embedding; pgvector store. | Document → chunks + embeddings persisted; retrieval API works. |
-| **Phase 2 – ESE Orchestrator & Agents** | 4 wks | Agent interface; three agents (summarizer, quiz generator, concept map); orchestrator API (`/analyses/{doc_id}/start`). | Starting an analysis creates DB rows; agents run to completion; results fetchable. |
+| **Phase 2 – Analysis Engine & Agents** | 4 wks | Agent interface; three agents (summarizer, quiz generator, concept map); orchestrator API (`/analyses/{doc_id}/start`). | Starting an analysis creates DB rows; agents run to completion; results fetchable. |
 | **Phase 3 – Governance & Auditing** | 2 wks | Policy engine; pre‑flight checks; audit log view. | Violations logged, audit events stored, admin can query. |
 | **Phase 4 – Notification Service** | 2 wks | Email templates + SendGrid; webhook subscription; SSE endpoint. | Tenant receives “analysis ready” via chosen channel. |
 | **Phase 5 – Auth & Front‑End** | 3 wks | JWT auth service; SPA login flow; training UI (lesson, quiz, flashcards). | User can sign‑in, view generated training material for their tenant. |

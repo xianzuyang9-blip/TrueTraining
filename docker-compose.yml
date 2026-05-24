@@ -70,7 +70,7 @@ services:
       AUTH_SERVICE_URL: http://auth-service:8001
       WORKSPACE_SERVICE_URL: http://workspace-service:8002
       INGESTION_SERVICE_URL: http://ingestion-service:8003
-      ESE_SERVICE_URL: http://ese-orchestrator:8004
+      ANALYSIS_ENGINE_URL: http://analysis-engine:8004
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
     depends_on:
       auth-service:

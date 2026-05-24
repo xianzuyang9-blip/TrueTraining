@@ -27,7 +27,7 @@ Services will be available at:
 | Auth Service        | http://localhost:8001/docs |
 | Workspace Service   | http://localhost:8002/docs |
 | Ingestion Service   | http://localhost:8003/docs |
-| ESE Orchestrator    | http://localhost:8004/docs |
+| Analysis Engine     | http://localhost:8004/docs |
 | Governance Service  | http://localhost:8005/docs |
 | Notification Service| http://localhost:8006/docs |
 
@@ -70,7 +70,7 @@ true-training/
 │   ├── auth-service/           # Identity, JWT, tenant resolution
 │   ├── workspace-service/      # Tenant / org / user management
 │   ├── ingestion-service/      # Document → chunks → embeddings
-│   ├── ese-orchestrator/       # AI ensemble reasoning pipeline
+│   ├── analysis-engine/        # AI ensemble reasoning pipeline
 │   ├── governance-service/     # Audit log, explainability, compliance
 │   └── notification-service/   # Async alerts and delivery
 └── infra/
@@ -87,7 +87,7 @@ true-training/
 Phase 1 is done when **all five gates** are green:
 
 - [ ] Documents can be ingested, chunked, embedded, and stored with full tenant isolation
-- [ ] ESE orchestrator processes ingested documents through the ensemble pipeline
+- [ ] Analysis engine processes ingested documents through the ensemble pipeline
 - [ ] Every AI decision has a corresponding governance audit record
 - [ ] Pipeline is observable — structured logs, correlation IDs, event traces
 - [ ] Integration tests cover the full document → intelligence path end-to-end
