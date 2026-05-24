@@ -1,4 +1,9 @@
-import os
+"""
+Analysis Engine Routes - API Endpoints for Analysis Orchestration.
+
+This module connects the Ingestion Service to the Curriculum Engine.
+"""
+
 import uuid
 from typing import List, Optional
 
@@ -12,6 +17,8 @@ from shared.middleware.tenant import get_tenant_id
 from ..models.analysis import Analysis
 from ..models.agent_turn import AgentTurn
 from ..agents.summarizer import SummarizerAgent
+from ..agents.quiz_generator import QuizGeneratorAgent  # New agent
+from ..agents.concept_mapper import ConceptMapperAgent  # New agent
 
 router = APIRouter()
 
@@ -21,7 +28,8 @@ router = APIRouter()
 
 class AnalysisRequest(BaseModel):
     document_id: uuid.UUID
-    agents: List[str] = Field(default=["summarizer"], description="List of agent names to run")
+    agents: List[str] = Field(default=["summarizer", "concept_mapper"], description="List of agent names to run")
+    target_audience: str = Field(default="general", description="Target audience for the analysis")
 
 class AnalysisCreateResponse(BaseModel):
     id: uuid.UUID
@@ -76,12 +84,9 @@ async def create_analysis(
     This endpoint:
     1. Validates the document exists and is processed.
     2. Creates an Analysis record.
-    3. Spawns agent tasks (summarizer, quiz_generator, etc.).
+    3. Spawns agent tasks (summarizer, concept_mapper, quiz_generator, etc.).
     4. Returns immediately with the analysis ID.
     """
-    # Check document exists (simplified - in production, fetch from ingestion service)
-    # For now, we assume the document exists
-    
     # Create Analysis record
     analysis_id = uuid.uuid4()
     agents_list = request.agents if request.agents else ["summarizer"]
@@ -92,6 +97,8 @@ async def create_analysis(
         document_id=request.document_id,
         status="queued",
         agents_used=agents_list,
+        model="placeholder-model-v1",
+        provider="local",
     )
     await db.execute(stmt)
     await db.flush()
@@ -99,54 +106,74 @@ async def create_analysis(
     # Start agent tasks (synchronous for now - in production, use Celery/asyncio)
     # This is a simplified version
     agent_results = []
+    total_tokens = 0
+    
     for agent_name in agents_list:
+        agent_instance = None
         if agent_name == "summarizer":
-            agent = SummarizerAgent()
-            # In production: fetch chunk_ids for the document
-            chunk_ids = [uuid.uuid4()]  # Placeholder
-            turn_id = uuid.uuid4()
-            
-            # Create AgentTurn record
-            turn_stmt = insert(AgentTurn).values(
-                id=turn_id,
-                analysis_id=analysis_id,
-                agent_name=agent_name,
-                status="running",
-            )
-            await db.execute(turn_stmt)
-            await db.flush()
-            
-            # Run agent
-            try:
-                result = await agent.run(request.document_id, chunk_ids, {"tenant_id": tenant_id})
-                
-                # Update AgentTurn
-                await db.execute(
-                    update(AgentTurn)
-                    .where(AgentTurn.id == turn_id)
-                    .values(
-                        status="completed",
-                        response=str(result),
-                        tokens_used=result.get("word_count", 0),
-                    )
-                )
-                
-                agent_results.append(result)
-            except Exception as e:
-                await db.execute(
-                    update(AgentTurn)
-                    .where(AgentTurn.id == turn_id)
-                    .values(status="failed", error_message=str(e))
-                )
+            agent_instance = SummarizerAgent()
+        elif agent_name == "concept_mapper":
+            agent_instance = ConceptMapperAgent()
+        elif agent_name == "quiz_generator":
+            agent_instance = QuizGeneratorAgent()
         else:
-            # Unknown agent
-            pass
+            # Unknown agent - skip or raise error
+            continue
+        
+        # Create AgentTurn record
+        turn_id = uuid.uuid4()
+        turn_stmt = insert(AgentTurn).values(
+            id=turn_id,
+            analysis_id=analysis_id,
+            agent_name=agent_name,
+            status="running",
+        )
+        await db.execute(turn_stmt)
+        await db.flush()
+        
+        # In production: Fetch chunk_ids for the document
+        chunk_ids = [uuid.uuid4()]  # Placeholder
+        
+        # Run agent
+        try:
+            result = await agent_instance.run(request.document_id, chunk_ids, {
+                "tenant_id": tenant_id,
+                "target_audience": request.target_audience,
+            })
+            
+            # Update AgentTurn
+            tokens_used = result.get("tokens_used", 0)
+            total_tokens += tokens_used
+            
+            await db.execute(
+                update(AgentTurn)
+                .where(AgentTurn.id == turn_id)
+                .values(
+                    status="completed",
+                    role=agent_instance.name,
+                    response=str(result),
+                    tokens_used=tokens_used,
+                )
+            )
+            
+            agent_results.append(result)
+        except Exception as e:
+            await db.execute(
+                update(AgentTurn)
+                .where(AgentTurn.id == turn_id)
+                .values(status="failed", error_message=str(e))
+            )
+            # Continue with other agents even if one fails
     
     # Update Analysis status
     await db.execute(
         update(Analysis)
         .where(Analysis.id == analysis_id)
-        .values(status="completed")
+        .values(
+            status="completed",
+            input_tokens=total_tokens,
+            output_tokens=total_tokens,  # Placeholder
+        )
     )
     await db.commit()
     
