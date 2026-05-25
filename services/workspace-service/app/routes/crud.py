@@ -23,7 +23,7 @@ class TenantBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
 
 class TenantCreate(TenantBase):
-    pass
+    slug: str = Field(..., min_length=1, max_length=50)
 
 class TenantOut(TenantBase):
     id: uuid.UUID
@@ -34,12 +34,11 @@ class OrganizationBase(BaseModel):
     tenant_id: uuid.UUID
 
 class OrganizationCreate(OrganizationBase):
-    pass
+    slug: str = Field(..., min_length=1, max_length=50)
 
 class OrganizationOut(OrganizationBase):
     id: uuid.UUID
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ---------- Tenant CRUD ----------
@@ -49,7 +48,10 @@ async def create_tenant(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     # TODO: Add admin auth guard once auth service is fully implemented
-    new_tenant = tenant_model.Tenant(**payload.dict())
+    new_tenant = tenant_model.Tenant(
+        name=payload.name,
+        slug=payload.slug,
+    )
     db.add(new_tenant)
     await db.flush()
     return new_tenant
@@ -74,7 +76,7 @@ async def update_tenant(
     stmt = (
         update(tenant_model.Tenant)
         .where(tenant_model.Tenant.id == tenant_id)
-        .values(**payload.dict())
+        .values(name=payload.name, slug=payload.slug)
         .returning(tenant_model.Tenant)
     )
     result = await db.execute(stmt)
@@ -102,7 +104,11 @@ async def create_organization(
     # Ensure tenant mismatch is prevented by RLS; still validate ownership
     if payload.tenant_id != tenant_id:
         raise HTTPException(status_code=400, detail="Tenant ID mismatch")
-    new_org = org_model.Organization(**payload.dict())
+    new_org = org_model.Organization(
+        name=payload.name,
+        tenant_id=payload.tenant_id,
+        slug=payload.slug,
+    )
     db.add(new_org)
     await db.flush()
     return new_org
