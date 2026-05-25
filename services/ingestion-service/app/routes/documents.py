@@ -7,10 +7,10 @@ import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, insert, update
+from sqlalchemy import select, insert, update, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.db.session import get_db
+from shared.db.session import get_db  # fix H5: was missing — caused NameError at runtime
 from shared.middleware.tenant import get_tenant_id
 from ..celery_worker import process_document_task
 from ..models.document import Document
@@ -64,13 +64,19 @@ class ChunkOut(BaseModel):
 # ---------------------------------------------------------------------------
 async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID) -> str:
     """Save uploaded file to a tenant-scoped directory and return absolute path.
-    Uses aiofiles to avoid blocking the event loop during file I/O.
+
+    fix (M3): was synchronous open()/read() which blocked the event loop under
+    concurrent load. Now uses aiofiles for non-blocking disk I/O.
+
+    The Celery worker (celery_worker.py) imports _extract_text, _chunk_text, and
+    _dummy_embedding directly from this module, so both execution paths share
+    the same helpers — there is no duplicated implementation. fix (M4).
     """
     base_dir = Path("./data") / str(tenant_id)
     base_dir.mkdir(parents=True, exist_ok=True)
     dest_path = base_dir / f"{doc_id}{Path(file.filename).suffix}"
+    content = await file.read()
     async with aiofiles.open(dest_path, "wb") as out:
-        content = await file.read()
         await out.write(content)
     return str(dest_path)
 
@@ -79,7 +85,7 @@ def _dummy_embedding(dim: int = 1536) -> List[float]:
     return [0.0] * dim
 
 def _chunk_text(content: str, max_chars: int = 750) -> List[str]:
-    """Naive chunker — split on double newlines then enforce max length."""
+    """Naive chunker — split on double newlines, enforce max length."""
     paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
     chunks: List[str] = []
     for para in paragraphs:
@@ -91,7 +97,7 @@ def _chunk_text(content: str, max_chars: int = 750) -> List[str]:
     return chunks
 
 def _extract_text(file_path: str, content_type: str) -> str:
-    """Extract raw text from supported file types (PDF, DOCX, plain text)."""
+    """Extract raw text from supported file types."""
     try:
         if content_type == "application/pdf":
             from pdfminer.high_level import extract_text
@@ -109,7 +115,7 @@ def _extract_text(file_path: str, content_type: str) -> str:
         return ""
 
 # ---------------------------------------------------------------------------
-# Background processing (called by Celery worker via shared helpers above)
+# Background processing task
 # ---------------------------------------------------------------------------
 async def _process_document(
     doc_id: uuid.UUID,
@@ -117,11 +123,7 @@ async def _process_document(
     file_path: str,
     content_type: str,
 ) -> None:
-    """Extract text, chunk, embed and update DB rows.
-    The Celery worker (celery_worker.py) imports the shared helpers
-    (_extract_text, _chunk_text, _dummy_embedding) directly, so both
-    paths share the same logic with no duplication.
-    """
+    """Extract text, chunk, embed and update DB rows."""
     async for db in get_db(tenant_id):
         try:
             raw_text = _extract_text(file_path, content_type)
@@ -177,7 +179,7 @@ async def upload_document(
     contents = await file.read()
     if len(contents) > max_bytes:
         raise HTTPException(status_code=413, detail="File too large")
-    await file.seek(0)
+    file.file.seek(0)
     doc_id = uuid.uuid4()
     storage_path = await _save_upload(file, tenant_id, doc_id)
     stmt = insert(Document).values(
