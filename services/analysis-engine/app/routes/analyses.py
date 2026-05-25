@@ -1,7 +1,5 @@
 """
 Analysis Engine Routes - API Endpoints for Analysis Orchestration.
-
-This module connects the Ingestion Service to the Curriculum Engine.
 """
 
 import logging
@@ -25,29 +23,24 @@ logger = logging.getLogger(__name__)
 
 
 async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
-    """Get database session scoped to tenant."""
     async for session in get_db(tenant_id):
         yield session
 
 
 router = APIRouter()
 
-# =============================================================
-# Pydantic Schemas
-# =============================================================
-
 class AnalysisRequest(BaseModel):
     document_id: uuid.UUID
-    agents: List[str] = Field(default=["summarizer", "concept_mapper"], description="List of agent names to run")
-    target_audience: str = Field(default="general", description="Target audience for the analysis")
+    agents: List[str] = Field(default=["summarizer", "concept_mapper"])
+    target_audience: str = Field(default="general")
 
 class AnalysisCreateResponse(BaseModel):
     id: uuid.UUID
     document_id: uuid.UUID
     status: str
     agents_requested: List[str]
-    # fix (M7/L4): surface skipped agents in response instead of silent continue
-    skipped_agents: List[str] = Field(default_factory=list, description="Agent names not recognised and skipped")
+    # fix (M7/L4): was missing — unknown agents were silently skipped with no log or response signal
+    skipped_agents: List[str] = Field(default_factory=list)
     model_config = ConfigDict(from_attributes=True)
 
 class AnalysisOut(BaseModel):
@@ -77,9 +70,6 @@ class AgentTurnOut(BaseModel):
     duration_ms: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
 
-# =============================================================
-# Routes
-# =============================================================
 
 @router.post("/analyses", response_model=AnalysisCreateResponse, status_code=status.HTTP_201_CREATED, tags=["analyses"])
 async def create_analysis(
@@ -87,13 +77,6 @@ async def create_analysis(
     tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    """
-    Start a new analysis job for a document.
-
-    1. Creates an Analysis record.
-    2. Dispatches each requested agent in turn.
-    3. Returns with the analysis ID and any skipped agent names.
-    """
     analysis_id = uuid.uuid4()
     agents_list = request.agents if request.agents else ["summarizer"]
 
@@ -109,9 +92,9 @@ async def create_analysis(
     await db.execute(stmt)
     await db.flush()
 
-    agent_results = []
+    agent_results: List[dict] = []
     total_tokens = 0
-    skipped_agents: List[str] = []  # fix: was silently skipped with bare `continue`
+    skipped_agents: List[str] = []
 
     for agent_name in agents_list:
         agent_instance = None
@@ -122,63 +105,50 @@ async def create_analysis(
         elif agent_name == "quiz_generator":
             agent_instance = QuizGeneratorAgent()
         else:
-            # fix (M7/L4): log warning and record in response instead of silent skip
+            # fix (M7): was bare `continue` — no log, no response signal
             logger.warning(
-                "create_analysis: unknown agent '%s' requested for analysis %s — skipping",
-                agent_name,
-                analysis_id,
+                "create_analysis: unknown agent '%s' for analysis %s — skipping",
+                agent_name, analysis_id,
             )
             skipped_agents.append(agent_name)
             continue
 
         turn_id = uuid.uuid4()
-        prompt_text = f"Placeholder prompt for {agent_name} agent"
-        turn_stmt = insert(AgentTurn).values(
+        await db.execute(insert(AgentTurn).values(
             id=turn_id,
             analysis_id=analysis_id,
             agent_name=agent_name,
             role=agent_name,
-            prompt=prompt_text,
+            prompt=f"Placeholder prompt for {agent_name} agent",
             status="running",
-        )
-        await db.execute(turn_stmt)
+        ))
         await db.flush()
 
-        chunk_ids = [uuid.uuid4()]  # Placeholder — production: fetch real chunk_ids
+        chunk_ids = [uuid.uuid4()]
 
         try:
-            result = await agent_instance.run(request.document_id, chunk_ids, {
-                "tenant_id": tenant_id,
-                "target_audience": request.target_audience,
-            })
+            result = await agent_instance.run(
+                request.document_id, chunk_ids,
+                {"tenant_id": tenant_id, "target_audience": request.target_audience},
+            )
             tokens_used = result.get("tokens_used", 0)
             total_tokens += tokens_used
             await db.execute(
-                update(AgentTurn)
-                .where(AgentTurn.id == turn_id)
-                .values(
-                    status="completed",
-                    role=agent_instance.name,
-                    response=str(result),
-                    tokens_used=tokens_used,
+                update(AgentTurn).where(AgentTurn.id == turn_id).values(
+                    status="completed", role=agent_instance.name,
+                    response=str(result), tokens_used=tokens_used,
                 )
             )
             agent_results.append(result)
         except Exception as e:
             await db.execute(
-                update(AgentTurn)
-                .where(AgentTurn.id == turn_id)
+                update(AgentTurn).where(AgentTurn.id == turn_id)
                 .values(status="failed", error_message=str(e))
             )
 
     await db.execute(
-        update(Analysis)
-        .where(Analysis.id == analysis_id)
-        .values(
-            status="completed",
-            input_tokens=total_tokens,
-            output_tokens=total_tokens,
-        )
+        update(Analysis).where(Analysis.id == analysis_id)
+        .values(status="completed", input_tokens=total_tokens, output_tokens=total_tokens)
     )
     await db.commit()
 
@@ -190,18 +160,19 @@ async def create_analysis(
         skipped_agents=skipped_agents,
     )
 
+
 @router.get("/analyses/{analysis_id}", response_model=AnalysisOut, tags=["analyses"])
 async def get_analysis(
     analysis_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    """Get the status and results of an analysis."""
     result = await db.execute(select(Analysis).where(Analysis.id == analysis_id))
     analysis = result.scalar_one_or_none()
     if not analysis:
         raise HTTPException(status_code=404, detail="Analysis not found")
     return analysis
+
 
 @router.get("/analyses/{analysis_id}/turns", response_model=List[AgentTurnOut], tags=["analyses"])
 async def get_agent_turns(
@@ -209,10 +180,7 @@ async def get_agent_turns(
     tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    """Get all agent turns for an analysis."""
     result = await db.execute(
-        select(AgentTurn)
-        .where(AgentTurn.analysis_id == analysis_id)
-        .order_by(AgentTurn.created_at)
+        select(AgentTurn).where(AgentTurn.analysis_id == analysis_id).order_by(AgentTurn.created_at)
     )
     return result.scalars().all()

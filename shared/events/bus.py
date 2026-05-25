@@ -17,15 +17,16 @@ Usage — publishing:
     ))
 
 Usage — consuming (in a background task):
-    async for event in bus.subscribe("ingestion.document.*"):
-        await handle(event)
+    async for msg_id, data in bus.subscribe("tt:ingestion", group, consumer):
+        await handle(data)
+        await bus.ack("tt:ingestion", group, msg_id)
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Optional, Tuple
 
 try:
     import redis.asyncio as aioredis
@@ -62,7 +63,7 @@ def _stream_for(event_type: str) -> str:
 class EventBus:
     def __init__(self, redis_url: str):
         self._redis_url = redis_url
-        # fix: was Optional[object] — loses all type safety on xadd/xreadgroup calls
+        # fix (L8): was Optional[object] — loses all type safety on xadd/xreadgroup calls.
         self._client: Optional[AioRedis] = None  # type: ignore[type-arg]
 
     async def connect(self):
@@ -83,10 +84,8 @@ class EventBus:
         Publish an event to its Redis stream.
         Returns the Redis stream entry ID.
 
-        Raises RuntimeError if the bus is not connected.
-        On Redis write failure, logs at ERROR level and re-raises so the
-        caller can decide whether to retry. A dead-letter queue (DLQ)
-        integration is tracked as a Sprint 2 follow-up.
+        Raises RuntimeError if the bus is not connected or if the Redis
+        write fails. Callers should catch RuntimeError for retry logic.
         """
         if not self._client:
             raise RuntimeError("EventBus not connected. Call connect() first.")
@@ -94,9 +93,8 @@ class EventBus:
         stream = _stream_for(event.event_type)
         data = event.to_stream_dict()
 
-        # fix: was unguarded — Redis write failure would propagate as an
-        # unhandled exception with no context. Now logs ERROR + re-raises
-        # with structured message so callers have actionable information.
+        # fix (M15): xadd was unguarded — Redis write failures propagated
+        # as unhandled exceptions with no context in logs.
         try:
             entry_id = await self._client.xadd(
                 stream,
@@ -126,7 +124,7 @@ class EventBus:
         consumer: str,
         start_id: str = "$",
         block_ms: int = 2000,
-    ) -> AsyncIterator[dict]:
+    ) -> AsyncIterator[Tuple[str, dict[str, str]]]:
         """
         Consume events from a stream as a consumer group member.
         Yields (msg_id, data) tuples. Caller is responsible for ACK.
@@ -156,7 +154,7 @@ class EventBus:
                 for msg_id, data in entries:
                     yield msg_id, data
 
-    async def ack(self, stream: str, group: str, msg_id: str):
+    async def ack(self, stream: str, group: str, msg_id: str) -> None:
         """Acknowledge a processed message."""
         await self._client.xack(stream, group, msg_id)
 
