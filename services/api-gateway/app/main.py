@@ -39,6 +39,11 @@ SERVICES = {
     "notification": os.getenv("NOTIFICATION_SERVICE_URL", "http://notification-service:8010"),
 }
 
+# Trusted CORS origins — set CORS_ALLOWED_ORIGINS env var as a comma-separated list.
+# Falls back to localhost dev origins only. Never use "*" with allow_credentials=True.
+_raw_origins = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:8080")
+ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("%s starting up", os.getenv("SERVICE_NAME"))
@@ -50,7 +55,13 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,  # fix: was ["*"] — invalid with allow_credentials=True
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.add_middleware(TenantMiddleware)
 
 # =============================================================
@@ -59,7 +70,7 @@ app.add_middleware(TenantMiddleware)
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "api-gateway"}
+    return {"status": "ok", "service": os.getenv("SERVICE_NAME", "api-gateway")}
 
 # =============================================================
 # Pipeline Orchestration Endpoint
@@ -71,24 +82,14 @@ async def ingest_and_generate_pipeline(
 ):
     """
     Orchestrate the full document-to-training pipeline.
-    
-    This endpoint:
-    1. Ingests the document (upload, chunk, embed).
-    2. Triggers analysis (summarizer, concept mapper, quiz generator).
-    3. Generates curriculum from analysis results.
-    4. Generates lessons from curriculum.
-    5. Generates quizzes from lessons.
-    6. Assembles the final training package.
-    7. Returns the package download URL.
-    
+
     Request body:
     {
-        "document_id": "uuid",  # Optional: if already ingested
-        "file": ...             # Optional: file upload
+        "document_id": "uuid",
         "target_audience": "general",
         "duration_hours": 8
     }
-    
+
     Response:
     {
         "pipeline_id": "uuid",
@@ -97,19 +98,19 @@ async def ingest_and_generate_pipeline(
         "download_url": "/packages/{id}/download"
     }
     """
-    # Parse request
     body = await request.json()
     document_id = body.get("document_id")
     target_audience = body.get("target_audience", "general")
     duration_hours = body.get("duration_hours")
-    
+
     if not document_id:
         raise HTTPException(status_code=400, detail="document_id is required")
-    
-    # Step 1: Trigger Analysis
-    logger.info("Step 1: Triggering analysis for document %s", document_id)
+
     tenant_id = request.headers.get("X-Tenant-Id")
     headers = {"X-Tenant-Id": tenant_id} if tenant_id else {}
+
+    # Step 1: Trigger Analysis
+    logger.info("Step 1: Triggering analysis for document %s", document_id)
     async with httpx.AsyncClient() as client:
         analysis_response = await client.post(
             f"{SERVICES['analysis']}/analyses",
@@ -120,14 +121,14 @@ async def ingest_and_generate_pipeline(
             },
             headers=headers,
         )
-    
+
     if analysis_response.status_code != 201:
         raise HTTPException(status_code=502, detail=f"Analysis failed: {analysis_response.text}")
-    
+
     analysis_data = analysis_response.json()
     analysis_id = analysis_data["id"]
     logger.info("Analysis completed: %s", analysis_id)
-    
+
     # Step 2: Generate Curriculum
     logger.info("Step 2: Generating curriculum from analysis %s", analysis_id)
     async with httpx.AsyncClient() as client:
@@ -140,14 +141,14 @@ async def ingest_and_generate_pipeline(
             },
             headers=headers,
         )
-    
+
     if curriculum_response.status_code != 201:
         raise HTTPException(status_code=502, detail=f"Curriculum generation failed: {curriculum_response.text}")
-    
+
     curriculum_data = curriculum_response.json()
     curriculum_id = curriculum_data["id"]
     logger.info("Curriculum generated: %s", curriculum_id)
-    
+
     # Step 3: Generate Lessons
     logger.info("Step 3: Generating lessons from curriculum %s", curriculum_id)
     async with httpx.AsyncClient() as client:
@@ -156,14 +157,14 @@ async def ingest_and_generate_pipeline(
             json={"curriculum_id": curriculum_id},
             headers=headers,
         )
-    
+
     if lessons_response.status_code != 201:
         raise HTTPException(status_code=502, detail=f"Lesson generation failed: {lessons_response.text}")
-    
+
     lessons_data = lessons_response.json()
     lesson_set_id = lessons_data["id"]
     logger.info("Lessons generated: %s", lesson_set_id)
-    
+
     # Step 4: Generate Quizzes
     logger.info("Step 4: Generating quizzes from lessons %s", lesson_set_id)
     async with httpx.AsyncClient() as client:
@@ -172,14 +173,14 @@ async def ingest_and_generate_pipeline(
             json={"lesson_set_id": lesson_set_id},
             headers=headers,
         )
-    
+
     if quizzes_response.status_code != 201:
         raise HTTPException(status_code=502, detail=f"Quiz generation failed: {quizzes_response.text}")
-    
+
     quizzes_data = quizzes_response.json()
     quiz_set_id = quizzes_data["id"]
     logger.info("Quizzes generated: %s", quiz_set_id)
-    
+
     # Step 5: Assemble Training Package
     logger.info("Step 5: Assembling training package")
     async with httpx.AsyncClient() as client:
@@ -192,18 +193,18 @@ async def ingest_and_generate_pipeline(
                 "source_document": f"document-{document_id}",
                 "format": "json",
             },
+            headers=headers,  # fix: was missing — X-Tenant-Id was dropped on renderer call
         )
-    
+
     if package_response.status_code != 201:
         raise HTTPException(status_code=502, detail=f"Package assembly failed: {package_response.text}")
-    
+
     package_data = package_response.json()
     package_id = package_data["id"]
     logger.info("Training package assembled: %s", package_id)
-    
-    # Step 6: Return result
+
     return {
-        "pipeline_id": analysis_id,  # Using analysis_id as pipeline_id
+        "pipeline_id": analysis_id,
         "status": "completed",
         "analysis_id": analysis_id,
         "curriculum_id": curriculum_id,
@@ -242,12 +243,14 @@ async def proxy_renderer(request: Request, path: str):
     return await _proxy_request(request, SERVICES["renderer"], path)
 
 async def _proxy_request(request: Request, service_url: str, path: str):
-    """Proxy request to backend service."""
+    """Proxy request to backend service, forwarding all original headers."""
     async with httpx.AsyncClient() as client:
-        # Forward the request
         url = f"{service_url}/{path}"
-        headers = {key: value for key, value in request.headers.items() if key.lower() not in ["host", "content-length"]}
-        
+        headers = {
+            key: value
+            for key, value in request.headers.items()
+            if key.lower() not in ["host", "content-length"]
+        }
         try:
             response = await client.request(
                 method=request.method,
@@ -256,7 +259,6 @@ async def _proxy_request(request: Request, service_url: str, path: str):
                 content=await request.body(),
                 params=request.query_params,
             )
-            
             return JSONResponse(
                 status_code=response.status_code,
                 content=response.json() if response.content else {},
