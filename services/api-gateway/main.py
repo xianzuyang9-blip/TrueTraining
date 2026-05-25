@@ -12,6 +12,10 @@ _log_level = os.getenv("LOG_LEVEL", "INFO")
 logging.basicConfig(level=logging.getLevelName(_log_level), format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(os.getenv("SERVICE_NAME", "api-gateway"))
 
+# fix (M2): allow_origins=["*"] + allow_credentials=True is invalid per CORS spec.
+_raw_origins = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:8080")
+ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("%s starting up", os.getenv("SERVICE_NAME"))
@@ -25,7 +29,6 @@ async def lifespan(app: FastAPI):
     logger.info("%s shut down", os.getenv("SERVICE_NAME"))
 
 app = FastAPI(title=f"True Training — {os.getenv('SERVICE_NAME','service')}", version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
 app.include_router(health_router)
-# TODO: add service-specific routers
