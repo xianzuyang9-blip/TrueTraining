@@ -158,13 +158,13 @@ services:
 
   ese-orchestrator:
     build:
-      context: ./services/ese-orchestrator
+      context: ./services/analysis-engine
       dockerfile: Dockerfile
     <<: *service-defaults
     ports:
       - "8004:8004"
     environment:
-      SERVICE_NAME: ese-orchestrator
+      SERVICE_NAME: analysis-engine
       SERVICE_PORT: 8004
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
       REDIS_URL: redis://redis:6379

@@ -52,12 +52,23 @@ _session_factory = None
 def init_db(database_url: str, echo: bool = False):
     """Initialize the engine and session factory. Call once at startup."""
     global _engine, _session_factory
+    
+    # Check if using SQLite (for testing)
+    is_sqlite = database_url.startswith("sqlite")
+    
+    engine_kwargs = {
+        "echo": echo,
+        "pool_pre_ping": True,
+    }
+    
+    # Only add pool_size/max_overflow for PostgreSQL
+    if not is_sqlite:
+        engine_kwargs["pool_size"] = 10
+        engine_kwargs["max_overflow"] = 20
+    
     _engine = create_async_engine(
         database_url,
-        echo=echo,
-        pool_size=10,
-        max_overflow=20,
-        pool_pre_ping=True,
+        **engine_kwargs,
     )
     _session_factory = async_sessionmaker(
         bind=_engine,

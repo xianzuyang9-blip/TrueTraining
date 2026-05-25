@@ -47,8 +47,12 @@ class OrganizationOut(OrganizationBase):
 @router.post("/tenants", response_model=TenantOut, status_code=status.HTTP_201_CREATED)
 async def create_tenant(
     payload: TenantCreate,
+    user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(lambda: get_db()),
 ):
+    # TODO: Add admin role check once auth is implemented
+    # if user.get("role") not in ("super_admin", "admin"):
+    #     raise HTTPException(status_code=403, detail="Admin access required")
     new_tenant = tenant_model.Tenant(**payload.dict())
     db.add(new_tenant)
     await db.flush()

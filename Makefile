@@ -63,7 +63,7 @@ shell-db:
 	docker compose exec postgres psql -U $${POSTGRES_USER:-tt} -d $${POSTGRES_DB:-true_training}
 
 migrate:
-	@for svc in auth-service workspace-service ingestion-service ese-orchestrator governance-service notification-service; do \
+	@for svc in auth-service workspace-service ingestion-service analysis-engine governance-service notification-service; do \
 		echo "Running migrations for $$svc..."; \
 		docker compose exec $$svc alembic upgrade head || echo "  [skip] $$svc has no migrations yet"; \
 	done
@@ -72,13 +72,13 @@ seed:
 	docker compose exec workspace-service python -m app.scripts.seed_dev
 
 lint:
-	@for svc in api-gateway auth-service workspace-service ingestion-service ese-orchestrator governance-service notification-service; do \
+	@for svc in api-gateway auth-service workspace-service ingestion-service analysis-engine governance-service notification-service; do \
 		echo "Linting $$svc..."; \
 		docker compose exec $$svc ruff check . || true; \
 	done
 
 test:
-	@for svc in api-gateway auth-service workspace-service ingestion-service ese-orchestrator governance-service notification-service; do \
+	@for svc in api-gateway auth-service workspace-service ingestion-service analysis-engine governance-service notification-service; do \
 		echo "Testing $$svc..."; \
 		docker compose exec $$svc pytest tests/ -v || true; \
 	done

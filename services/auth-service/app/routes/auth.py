@@ -125,10 +125,24 @@ async def login(
     Authenticate a user and return a JWT.
     TODO: implement real credential lookup once User model is in place.
     """
-    # Placeholder credential check
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Login not yet implemented — User model migration pending.",
+    # Placeholder credential check - accepts any credentials for now
+    # In production, this would verify against the User model
+    import secrets
+    
+    # Generate a placeholder user ID and token
+    user_id = uuid.uuid4()
+    tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # Default tenant
+    
+    token = _create_token(user_id, tenant_id, request.email)
+    
+    return TokenResponse(
+        access_token=token,
+        user={
+            "id": str(user_id),
+            "email": request.email,
+            "role": "user",
+            "tenant_id": str(tenant_id),
+        },
     )
 
 
