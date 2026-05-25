@@ -15,7 +15,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +26,8 @@ __all__ = [
     "DocumentUploadedEvent",
     "DocumentEmbeddedEvent",
     "AnalysisCompletedEvent",
+    "PresenceVerifiedEvent",
+    "PresenceInterruptedEvent",
 ]
 
 
@@ -59,6 +61,9 @@ class EventType(str, Enum):
     NOTIFICATION_QUEUED      = "notification.queued"
     NOTIFICATION_DELIVERED   = "notification.delivered"
     NOTIFICATION_FAILED      = "notification.failed"
+    # ADR-012: TruePresence identity verification events
+    PRESENCE_SESSION_VERIFIED    = "presence.session.verified"
+    PRESENCE_SESSION_INTERRUPTED = "presence.session.interrupted"
 
 
 class BaseEvent(BaseModel):
@@ -67,7 +72,6 @@ class BaseEvent(BaseModel):
     Envelope fields are written as top-level Redis Stream keys.
     Only `payload` carries domain data.
     """
-    # fix (I2): field descriptions added throughout
     event_id: uuid.UUID = Field(default_factory=uuid.uuid4, description="Unique ID for this event instance.")
     event_type: EventType = Field(description="Fully-qualified type string, e.g. 'ingestion.document.uploaded'.")
     schema_version: str = Field(default="1.0", description="Schema version. Increment on breaking changes; never mutate in place.")
@@ -130,11 +134,46 @@ class AnalysisCompletedEvent(BaseEvent):
     """Emitted by analysis-engine when all agent turns have completed."""
     event_type: EventType = EventType.ANALYSIS_COMPLETED
     class Payload(BaseModel):
-        analysis_id:   uuid.UUID = Field(description="UUID of the completed analysis.")
-        document_id:   uuid.UUID = Field(description="UUID of the source document.")
-        model:         str       = Field(description="Primary model used.")
-        provider:      str       = Field(description="Model provider.")
-        duration_ms:   int       = Field(description="Total wall-clock time.")
-        output_tokens: int       = Field(description="Total output tokens across all agents.")
-        agents_used:   list[str] = Field(description="Names of agents that ran to completion.")
+        analysis_id:   uuid.UUID      = Field(description="UUID of the completed analysis.")
+        document_id:   uuid.UUID      = Field(description="UUID of the source document.")
+        model:         str            = Field(description="Primary model used.")
+        provider:      str            = Field(description="Model provider.")
+        duration_ms:   int            = Field(description="Total wall-clock time.")
+        output_tokens: int            = Field(description="Total output tokens across all agents.")
+        agents_used:   List[str]      = Field(description="Names of agents that ran to completion.")
+    payload: Payload  # type: ignore[assignment]
+
+
+class PresenceVerifiedEvent(BaseEvent):
+    """Emitted by presence-service when a training session completes with continuous
+    identity and liveness verified throughout. Consumed by governance-service to
+    produce an attested completion record. See ADR-012.
+    """
+    event_type: EventType = EventType.PRESENCE_SESSION_VERIFIED
+    class Payload(BaseModel):
+        session_id:           uuid.UUID = Field(description="UUID of the training session.")
+        learner_id:           uuid.UUID = Field(description="UUID of the enrolled learner.")
+        course_package_id:    uuid.UUID = Field(description="UUID of the Republic Package being completed.")
+        attestation_id:       uuid.UUID = Field(description="UUID of the full PresenceAttestationRecord stored by presence-service.")
+        verification_count:   int       = Field(description="Number of successful identity/liveness re-verifications during the session.")
+        interruption_count:   int       = Field(description="Number of presence interruptions recorded. 0 for a clean session.")
+        liveness_method:      str       = Field(description="Liveness detection method used, e.g. 'mediapipe_blink_v1'.")
+        identity_method:      str       = Field(description="Identity matching method used, e.g. 'deepface_cosine_v1'.")
+        avg_similarity_score: float     = Field(description="Average face similarity score across all verifications. Range 0.0-1.0.")
+        duration_seconds:     int       = Field(description="Total session duration in seconds.")
+    payload: Payload  # type: ignore[assignment]
+
+
+class PresenceInterruptedEvent(BaseEvent):
+    """Emitted by presence-service when presence cannot be confirmed during a session.
+    Session is paused; tenant policy determines whether it can resume. See ADR-012.
+    """
+    event_type: EventType = EventType.PRESENCE_SESSION_INTERRUPTED
+    class Payload(BaseModel):
+        session_id:        uuid.UUID = Field(description="UUID of the training session.")
+        learner_id:        uuid.UUID = Field(description="UUID of the enrolled learner.")
+        course_package_id: uuid.UUID = Field(description="UUID of the Republic Package being completed.")
+        interrupted_at:    datetime  = Field(description="UTC timestamp of the interruption.")
+        reason:            str       = Field(description="Interruption reason: 'face_not_detected' | 'identity_mismatch' | 'liveness_failed' | 'camera_unavailable'.")
+        resumable:         bool      = Field(description="Whether the session can resume per tenant policy.")
     payload: Payload  # type: ignore[assignment]
