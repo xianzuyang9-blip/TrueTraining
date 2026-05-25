@@ -40,6 +40,7 @@ def upgrade() -> None:
         sa.Column("analysis_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("analyses.id", ondelete="CASCADE"), nullable=False, index=True),
         sa.Column("agent_name", sa.String(128), nullable=False),
         sa.Column("role", sa.String(64), nullable=True),
+        sa.Column("status", sa.String(32), nullable=False, server_default=sa.text("'pending'")),
         sa.Column("prompt", sa.Text(), nullable=False),
         sa.Column("response", sa.Text(), nullable=True),
         sa.Column("tokens_used", sa.Integer(), nullable=True),

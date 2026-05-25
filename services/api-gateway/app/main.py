@@ -82,8 +82,8 @@ async def ingest_and_generate_pipeline(
     
     Request body:
     {
-        "document_id": "uuid",  // Optional: if already ingested
-        "file": ...             // Optional: file upload
+        "document_id": "uuid",  # Optional: if already ingested
+        "file": ...             # Optional: file upload
         "target_audience": "general",
         "duration_hours": 8
     }
@@ -196,7 +196,7 @@ async def ingest_and_generate_pipeline(
     
     # Step 6: Return result
     return {
-        "pipeline_id": analysis_id,  // Using analysis_id as pipeline_id
+        "pipeline_id": analysis_id,  # Using analysis_id as pipeline_id
         "status": "completed",
         "analysis_id": analysis_id,
         "curriculum_id": curriculum_id,

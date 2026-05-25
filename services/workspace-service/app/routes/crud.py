@@ -11,6 +11,11 @@ from ..models import organization as org_model
 
 from pydantic import BaseModel, Field
 
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+    """Get database session scoped to tenant."""
+    async for session in get_db(tenant_id):
+        yield session
+
 router = APIRouter()
 
 # ---------- Pydantic Schemas ----------
@@ -92,7 +97,7 @@ async def delete_tenant(
 async def create_organization(
     payload: OrganizationCreate,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     # Ensure tenant mismatch is prevented by RLS; still validate ownership
     if payload.tenant_id != tenant_id:
@@ -106,7 +111,7 @@ async def create_organization(
 async def get_organization(
     org_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     result = await db.execute(select(org_model.Organization).where(org_model.Organization.id == org_id))
     org = result.scalar_one_or_none()

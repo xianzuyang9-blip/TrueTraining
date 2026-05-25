@@ -71,6 +71,7 @@ services:
       WORKSPACE_SERVICE_URL: http://workspace-service:8002
       INGESTION_SERVICE_URL: http://ingestion-service:8003
       ANALYSIS_ENGINE_URL: http://analysis-engine:8004
+      CURRICULUM_ENGINE_URL: http://curriculum-engine:8007
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
     depends_on:
       auth-service:
@@ -229,6 +230,139 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  curriculum-engine:
+    build:
+      context: ./services/curriculum-engine
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8007:8007"
+    environment:
+      SERVICE_NAME: curriculum-engine
+      SERVICE_PORT: 8007
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+      ANALYSIS_ENGINE_URL: http://analysis-engine:8004
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8007/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  pedagogy-engine:
+    build:
+      context: ./services/pedagogy-engine
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8008:8008"
+    environment:
+      SERVICE_NAME: pedagogy-engine
+      SERVICE_PORT: 8008
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+      CURRICULUM_ENGINE_URL: http://curriculum-engine:8007
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8008/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  quiz-engine:
+    build:
+      context: ./services/quiz-engine
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8009:8009"
+    environment:
+      SERVICE_NAME: quiz-engine
+      SERVICE_PORT: 8009
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+      PEDAGOGY_ENGINE_URL: http://pedagogy-engine:8008
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8009/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  module-renderer:
+    build:
+      context: ./services/module-renderer
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8010:8010"
+    environment:
+      SERVICE_NAME: module-renderer
+      SERVICE_PORT: 8010
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+      CURRICULUM_ENGINE_URL: http://curriculum-engine:8007
+      PEDAGOGY_ENGINE_URL: http://pedagogy-engine:8008
+      QUIZ_ENGINE_URL: http://quiz-engine:8009
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8010/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  pipeline-orchestrator:
+    build:
+      context: ./services/pipeline-orchestrator
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8011:8011"
+    environment:
+      SERVICE_NAME: pipeline-orchestrator
+      SERVICE_PORT: 8011
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+      ANALYSIS_ENGINE_URL: http://analysis-engine:8004
+      GOVERNANCE_SERVICE_URL: http://governance-service:8005
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8011/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
 volumes:
   postgres_data:

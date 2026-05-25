@@ -15,6 +15,11 @@ from shared.middleware.tenant import get_tenant_id
 from ..models.quiz_set import QuizSet
 from ..models.quiz import Quiz
 
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+    """Get database session scoped to tenant."""
+    async for session in get_db(tenant_id):
+        yield session
+
 router = APIRouter()
 
 # =============================================================
@@ -75,7 +80,7 @@ class QuizSetOut(BaseModel):
 async def create_quizzes(
     request: QuizSetRequest,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """
     Generate quizzes for a lesson set.
@@ -224,7 +229,7 @@ async def _generate_quizzes(
 async def get_quiz_set(
     quiz_set_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated quizzes for a lesson set."""
     # Fetch quiz set

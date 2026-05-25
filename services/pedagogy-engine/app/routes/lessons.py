@@ -15,6 +15,11 @@ from shared.middleware.tenant import get_tenant_id
 from ..models.lesson_set import LessonSet
 from ..models.lesson import Lesson
 
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+    """Get database session scoped to tenant."""
+    async for session in get_db(tenant_id):
+        yield session
+
 router = APIRouter()
 
 # =============================================================
@@ -62,7 +67,7 @@ class LessonSetOut(BaseModel):
 async def create_lessons(
     request: LessonSetRequest,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """
     Generate lessons for a curriculum or specific modules.
@@ -196,7 +201,7 @@ async def _generate_lessons(
 async def get_lesson_set(
     lesson_set_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated lessons for a curriculum."""
     # Fetch lesson set

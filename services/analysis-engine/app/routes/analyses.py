@@ -20,6 +20,13 @@ from ..agents.summarizer import SummarizerAgent
 from ..agents.quiz_generator import QuizGeneratorAgent  # New agent
 from ..agents.concept_mapper import ConceptMapperAgent  # New agent
 
+
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+    """Get database session scoped to tenant."""
+    async for session in get_db(tenant_id):
+        yield session
+
+
 router = APIRouter()
 
 # =============================================================
@@ -76,7 +83,7 @@ class AgentTurnOut(BaseModel):
 async def create_analysis(
     request: AnalysisRequest,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """
     Start a new analysis job for a document.
@@ -188,7 +195,7 @@ async def create_analysis(
 async def get_analysis(
     analysis_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """Get the status and results of an analysis."""
     result = await db.execute(select(Analysis).where(Analysis.id == analysis_id))
@@ -201,7 +208,7 @@ async def get_analysis(
 async def get_agent_turns(
     analysis_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """Get all agent turns for an analysis."""
     result = await db.execute(

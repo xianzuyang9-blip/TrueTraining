@@ -1,3 +1,3 @@
-from .models import TrainingPackage
+from .training_package import TrainingPackage
 
 __all__ = ["TrainingPackage"]

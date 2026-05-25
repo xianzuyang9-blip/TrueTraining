@@ -14,6 +14,11 @@ from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
 from ..models.training_package import TrainingPackage
 
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+    """Get database session scoped to tenant."""
+    async for session in get_db(tenant_id):
+        yield session
+
 router = APIRouter()
 
 # =============================================================
@@ -58,7 +63,7 @@ class PackageOut(BaseModel):
 async def create_package(
     request: PackageRequest,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """
     Generate a training package from curriculum, lessons, and quizzes.
@@ -175,7 +180,7 @@ def _assemble_package_data(
 async def get_package(
     package_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated training package metadata."""
     result = await db.execute(select(TrainingPackage).where(TrainingPackage.id == package_id))
@@ -200,7 +205,7 @@ async def get_package(
 async def download_package(
     package_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """Download the complete training package in JSON format."""
     result = await db.execute(select(TrainingPackage).where(TrainingPackage.id == package_id))

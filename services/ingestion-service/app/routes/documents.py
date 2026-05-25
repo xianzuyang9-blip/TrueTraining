@@ -15,6 +15,11 @@ from ..models.document import Document
 from ..models.chunk import DocumentChunk
 from ..models.embedding import DocumentEmbedding
 
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+    """Get database session scoped to tenant."""
+    async for session in get_db(tenant_id):
+        yield session
+
 router = APIRouter()
 
 # ---------------------------------------------------------------------------
@@ -177,7 +182,7 @@ async def _process_document(
 async def upload_document(
     file: UploadFile = File(...),
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ) -> DocumentCreateResponse:
     # Basic validation – limit size to 20 MiB for demo purposes
     max_bytes = 20 * 1024 * 1024
@@ -212,7 +217,7 @@ async def upload_document(
 async def get_document(
     doc_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ) -> DocumentOut:
     result = await db.execute(select(Document).where(Document.id == doc_id))
     doc = result.scalar_one_or_none()
@@ -224,7 +229,7 @@ async def get_document(
 async def list_chunks(
     doc_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ) -> List[ChunkOut]:
@@ -242,7 +247,7 @@ async def list_chunks(
 async def download_document(
     doc_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ) -> FileResponse:
     result = await db.execute(select(Document).where(Document.id == doc_id))
     doc = result.scalar_one_or_none()
@@ -255,7 +260,7 @@ async def search_chunks(
     doc_id: uuid.UUID,
     q: str,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
     limit: int = Query(10, ge=1, le=100),
 ) -> List[ChunkOut]:
     """Very naive similarity search – in production we would embed the query and use

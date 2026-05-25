@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from shared.middleware.tenant import get_tenant_id
-from .provenance import ProvenanceRecord, PromptRegistry, ProvenanceTracker, GenerationMetrics
+from ..provenance import ProvenanceRecord, PromptRegistry, ProvenanceTracker, GenerationMetrics
 
 router = APIRouter()
 

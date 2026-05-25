@@ -15,6 +15,11 @@ from shared.middleware.tenant import get_tenant_id
 from ..models.curriculum import Curriculum
 from ..models.module import Module
 
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+    """Get database session scoped to tenant."""
+    async for session in get_db(tenant_id):
+        yield session
+
 router = APIRouter()
 
 # =============================================================
@@ -69,7 +74,7 @@ class CurriculumOut(BaseModel):
 async def create_curriculum(
     request: CurriculumRequest,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """
     Start a new curriculum generation job based on an analysis.
@@ -196,7 +201,7 @@ async def _generate_curriculum_modules(
 async def get_curriculum(
     curriculum_id: uuid.UUID,
     tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated curriculum with all modules."""
     # Fetch curriculum
