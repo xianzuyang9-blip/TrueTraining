@@ -10,7 +10,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
@@ -43,8 +43,7 @@ class AnalysisCreateResponse(BaseModel):
     document_id: uuid.UUID
     status: str
     agents_requested: List[str]
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class AnalysisOut(BaseModel):
     id: uuid.UUID
@@ -60,8 +59,7 @@ class AnalysisOut(BaseModel):
     error_message: Optional[str] = None
     created_at: str
     updated_at: str
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class AgentTurnOut(BaseModel):
     id: uuid.UUID
@@ -72,8 +70,7 @@ class AgentTurnOut(BaseModel):
     response: Optional[str] = None
     tokens_used: Optional[int] = None
     duration_ms: Optional[int] = None
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # =============================================================
 # Routes

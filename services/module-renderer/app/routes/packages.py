@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
@@ -37,8 +37,7 @@ class PackageCreateResponse(BaseModel):
     curriculum_id: uuid.UUID
     status: str
     download_url: str
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class PackageOut(BaseModel):
     id: uuid.UUID
@@ -52,8 +51,7 @@ class PackageOut(BaseModel):
     size_bytes: int
     created_at: str
     updated_at: str
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # =============================================================
 # Routes

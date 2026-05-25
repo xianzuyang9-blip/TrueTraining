@@ -5,7 +5,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, insert, update, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,8 +29,7 @@ class DocumentCreateResponse(BaseModel):
     id: uuid.UUID
     status: str
     filename: str
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class DocumentOut(BaseModel):
     id: uuid.UUID
@@ -44,9 +43,7 @@ class DocumentOut(BaseModel):
     uploaded_by: Optional[uuid.UUID] = None
     created_at: str
     updated_at: str
-
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class ChunkOut(BaseModel):
     id: uuid.UUID
@@ -54,9 +51,7 @@ class ChunkOut(BaseModel):
     chunk_index: int
     content: str
     token_count: Optional[int] = None
-
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ---------------------------------------------------------------------------
 # Helpers – minimal implementations

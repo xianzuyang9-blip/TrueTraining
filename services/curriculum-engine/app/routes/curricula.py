@@ -8,7 +8,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
@@ -36,8 +36,7 @@ class CurriculumCreateResponse(BaseModel):
     source_analysis_id: uuid.UUID
     status: str
     title: str
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class ModuleOut(BaseModel):
     id: uuid.UUID
@@ -49,8 +48,7 @@ class ModuleOut(BaseModel):
     prerequisites: List[uuid.UUID]
     estimated_duration_minutes: Optional[int] = None
     order_index: int
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class CurriculumOut(BaseModel):
     id: uuid.UUID
@@ -63,8 +61,7 @@ class CurriculumOut(BaseModel):
     modules: List[ModuleOut]
     created_at: str
     updated_at: str
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # =============================================================
 # Routes

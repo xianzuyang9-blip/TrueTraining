@@ -9,7 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
@@ -55,8 +55,7 @@ class AuditEventResponse(BaseModel):
     schema_version: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 @router.post("/audit-events", response_model=AuditEventResponse, status_code=status.HTTP_201_CREATED, tags=["audit"])

@@ -8,7 +8,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
@@ -36,8 +36,7 @@ class QuizSetCreateResponse(BaseModel):
     lesson_set_id: uuid.UUID
     status: str
     questions_count: int
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class QuestionOut(BaseModel):
     id: uuid.UUID
@@ -48,8 +47,7 @@ class QuestionOut(BaseModel):
     explanation: str
     difficulty: str
     points: int
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class QuizOut(BaseModel):
     id: uuid.UUID
@@ -58,8 +56,7 @@ class QuizOut(BaseModel):
     questions: List[QuestionOut]
     total_points: int
     passing_score: int
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class QuizSetOut(BaseModel):
     id: uuid.UUID
@@ -69,8 +66,7 @@ class QuizSetOut(BaseModel):
     quizzes: List[QuizOut]
     created_at: str
     updated_at: str
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # =============================================================
 # Routes
