@@ -18,8 +18,9 @@ from fastapi.responses import JSONResponse
 
 from shared.middleware.tenant import TenantMiddleware
 
+_log_level = os.getenv("LOG_LEVEL", "INFO")
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
+    level=logging.getLevelName(_log_level),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger(os.getenv("SERVICE_NAME", "api-gateway"))
@@ -107,6 +108,8 @@ async def ingest_and_generate_pipeline(
     
     # Step 1: Trigger Analysis
     logger.info("Step 1: Triggering analysis for document %s", document_id)
+    tenant_id = request.headers.get("X-Tenant-Id")
+    headers = {"X-Tenant-Id": tenant_id} if tenant_id else {}
     async with httpx.AsyncClient() as client:
         analysis_response = await client.post(
             f"{SERVICES['analysis']}/analyses",
@@ -115,6 +118,7 @@ async def ingest_and_generate_pipeline(
                 "agents": ["summarizer", "concept_mapper", "quiz_generator"],
                 "target_audience": target_audience,
             },
+            headers=headers,
         )
     
     if analysis_response.status_code != 201:
@@ -134,6 +138,7 @@ async def ingest_and_generate_pipeline(
                 "target_audience": target_audience,
                 "duration_hours": duration_hours,
             },
+            headers=headers,
         )
     
     if curriculum_response.status_code != 201:
@@ -149,6 +154,7 @@ async def ingest_and_generate_pipeline(
         lessons_response = await client.post(
             f"{SERVICES['pedagogy']}/lessons",
             json={"curriculum_id": curriculum_id},
+            headers=headers,
         )
     
     if lessons_response.status_code != 201:
@@ -164,6 +170,7 @@ async def ingest_and_generate_pipeline(
         quizzes_response = await client.post(
             f"{SERVICES['quiz']}/quizzes",
             json={"lesson_set_id": lesson_set_id},
+            headers=headers,
         )
     
     if quizzes_response.status_code != 201:

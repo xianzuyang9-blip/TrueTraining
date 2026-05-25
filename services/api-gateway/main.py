@@ -8,8 +8,9 @@ from shared.db.session import init_db
 from shared.events.bus import init_event_bus
 from shared.middleware.tenant import TenantMiddleware
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"), format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-logger = logging.getLogger(os.getenv("SERVICE_NAME","service"))
+_log_level = os.getenv("LOG_LEVEL", "INFO")
+logging.basicConfig(level=logging.getLevelName(_log_level), format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger(os.getenv("SERVICE_NAME", "api-gateway"))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
