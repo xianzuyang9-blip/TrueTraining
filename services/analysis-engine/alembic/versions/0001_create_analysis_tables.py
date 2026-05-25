@@ -1,7 +1,7 @@
 """Create analyses and agent_turns tables
 
 Revision ID: 0001
-Revises:
+Revises: 
 Create Date: 2026-05-21
 """
 from collections.abc import Sequence
@@ -45,6 +45,7 @@ def upgrade() -> None:
         sa.Column("response", sa.Text(), nullable=True),
         sa.Column("tokens_used", sa.Integer(), nullable=True),
         sa.Column("duration_ms", sa.Integer(), nullable=True),
+        sa.Column("error_message", sa.Text(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
     )
 

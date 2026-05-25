@@ -4,7 +4,7 @@ Analysis Engine Routes - API Endpoints for Analysis Orchestration.
 
 import logging
 import uuid
-from typing import List, Optional
+from typing import Dict, List, Optional, Type
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, insert, update
@@ -13,16 +13,34 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
+from shared.events.bus import get_event_bus
+from shared.events.schema import BaseEvent, EventType
 from ..models.analysis import Analysis
 from ..models.agent_turn import AgentTurn
+from ..agents.base import BaseAgent
 from ..agents.summarizer import SummarizerAgent
 from ..agents.quiz_generator import QuizGeneratorAgent
 from ..agents.concept_mapper import ConceptMapperAgent
 
 logger = logging.getLogger(__name__)
 
+AGENT_REGISTRY: Dict[str, Type[BaseAgent]] = {
+    "summarizer": SummarizerAgent,
+    "concept_mapper": ConceptMapperAgent,
+    "quiz_generator": QuizGeneratorAgent,
+}
 
-async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+ALLOWED_CONTENT_TYPES = {
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/msword",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+}
+
+
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)):
     async for session in get_db(tenant_id):
         yield session
 
@@ -41,8 +59,8 @@ class AnalysisCreateResponse(BaseModel):
     document_id: uuid.UUID
     status: str
     agents_requested: List[str]
-    # fix (M7/L4): was missing — unknown agents silently skipped with no log or response signal
     skipped_agents: List[str] = Field(default_factory=list, description="Agent names that were unknown or failed validation")
+    failed_agents: List[str] = Field(default_factory=list, description="Agent names that failed during execution")
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -72,7 +90,34 @@ class AgentTurnOut(BaseModel):
     response: Optional[str] = None
     tokens_used: Optional[int] = None
     duration_ms: Optional[int] = None
+    error_message: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
+
+
+async def _publish_governance_event(
+    tenant_id: uuid.UUID,
+    event_type_str: str,
+    ai_model: str,
+    ai_provider: str,
+    outcome: dict,
+) -> None:
+    try:
+        bus = get_event_bus()
+        await bus.publish(BaseEvent(
+            event_type=EventType.AUDIT_EVENT_RECORDED,
+            tenant_id=tenant_id,
+            producer_service="analysis-engine",
+            payload={
+                "event_type": event_type_str,
+                "ai_model": ai_model,
+                "ai_provider": ai_provider,
+                "outcome": outcome,
+            },
+        ))
+    except Exception as exc:
+        logger.error(
+            "Failed to publish governance event: %s", exc, exc_info=True,
+        )
 
 
 @router.post("/analyses", response_model=AnalysisCreateResponse, status_code=status.HTTP_201_CREATED, tags=["analyses"])
@@ -81,10 +126,13 @@ async def create_analysis(
     tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    """Start a new analysis job for a document.
+    """
+    Start a new analysis job for a document.
 
-    Calls validate_input() on each agent before run() (fix L5).
+    Calls validate_input() on each agent before run().
     Unknown agents and validation failures are collected in skipped_agents.
+    If any agent fails during execution, the analysis is marked 'partial'.
+    If all agents fail, the analysis is marked 'failed'.
     """
     analysis_id = uuid.uuid4()
     agents_list = request.agents or ["summarizer"]
@@ -95,21 +143,19 @@ async def create_analysis(
     ))
     await db.flush()
 
-    agent_results: List[dict] = []
     total_tokens = 0
     skipped_agents: List[str] = []
+    failed_agents: List[str] = []
+    completed_count = 0
 
     for agent_name in agents_list:
-        if agent_name == "summarizer":
-            agent_instance = SummarizerAgent()
-        elif agent_name == "concept_mapper":
-            agent_instance = ConceptMapperAgent()
-        elif agent_name == "quiz_generator":
-            agent_instance = QuizGeneratorAgent()
-        else:
+        agent_cls = AGENT_REGISTRY.get(agent_name)
+        if agent_cls is None:
             logger.warning("create_analysis: unknown agent '%s' for analysis %s — skipping", agent_name, analysis_id)
             skipped_agents.append(agent_name)
             continue
+
+        agent_instance = agent_cls()
 
         turn_id = uuid.uuid4()
         await db.execute(insert(AgentTurn).values(
@@ -120,7 +166,6 @@ async def create_analysis(
 
         chunk_ids = [uuid.uuid4()]
 
-        # fix (L5): validate_input() was @abstractmethod but never called before run()
         try:
             is_valid = await agent_instance.validate_input(request.document_id, chunk_ids)
         except Exception as validation_exc:
@@ -140,16 +185,39 @@ async def create_analysis(
             await db.execute(update(AgentTurn).where(AgentTurn.id == turn_id).values(
                 status="completed", role=agent_instance.name, response=str(result), tokens_used=tokens_used,
             ))
-            agent_results.append(result)
-        except Exception as e:
-            await db.execute(update(AgentTurn).where(AgentTurn.id == turn_id).values(status="failed", error_message=str(e)))
+            completed_count += 1
 
-    await db.execute(update(Analysis).where(Analysis.id == analysis_id).values(status="completed", input_tokens=total_tokens, output_tokens=total_tokens))
+            await _publish_governance_event(
+                tenant_id=tenant_id,
+                event_type_str="ai_inference",
+                ai_model="placeholder-model-v1",
+                ai_provider="local",
+                outcome={"agent": agent_name, "analysis_id": str(analysis_id), "tokens": tokens_used},
+            )
+        except Exception as e:
+            logger.error("Agent '%s' failed for analysis %s: %s", agent_name, analysis_id, e, exc_info=True)
+            await db.execute(update(AgentTurn).where(AgentTurn.id == turn_id).values(status="failed", error_message=str(e)))
+            failed_agents.append(agent_name)
+
+    if completed_count == 0:
+        final_status = "failed"
+    elif failed_agents:
+        final_status = "partial"
+    else:
+        final_status = "completed"
+
+    error_msg = None
+    if failed_agents:
+        error_msg = f"Agents failed: {', '.join(failed_agents)}"
+
+    await db.execute(update(Analysis).where(Analysis.id == analysis_id).values(
+        status=final_status, input_tokens=total_tokens, output_tokens=total_tokens, error_message=error_msg,
+    ))
     await db.commit()
 
     return AnalysisCreateResponse(
-        id=analysis_id, document_id=request.document_id, status="completed",
-        agents_requested=agents_list, skipped_agents=skipped_agents,
+        id=analysis_id, document_id=request.document_id, status=final_status,
+        agents_requested=agents_list, skipped_agents=skipped_agents, failed_agents=failed_agents,
     )
 
 
