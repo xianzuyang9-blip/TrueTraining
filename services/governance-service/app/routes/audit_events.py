@@ -16,7 +16,7 @@ from shared.middleware.tenant import get_tenant_id
 from ..models.audit_event import AuditEvent
 
 
-async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)):
     """Get database session scoped to tenant."""
     async for session in get_db(tenant_id):
         yield session
@@ -91,11 +91,8 @@ async def create_audit_event(
     )
     
     await db.execute(stmt)
-    await db.commit()
-    
-    # In production, also publish to Redis Streams for real-time monitoring
-    # await publish_to_redis_streams(event_id)
-    
+    await db.flush()
+
     return AuditEventResponse(
         id=event_id,
         tenant_id=tenant_id,
