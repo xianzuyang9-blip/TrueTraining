@@ -12,5 +12,5 @@ class HealthResponse(BaseModel):
 async def health():
     return HealthResponse(
         status="ok",
-        service=os.getenv("SERVICE_NAME", "auth-service"),
+        service=os.getenv("SERVICE_NAME", "workspace-service"),
     )
