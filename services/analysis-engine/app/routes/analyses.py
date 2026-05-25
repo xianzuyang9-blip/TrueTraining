@@ -4,6 +4,7 @@ Analysis Engine Routes - API Endpoints for Analysis Orchestration.
 This module connects the Ingestion Service to the Curriculum Engine.
 """
 
+import logging
 import uuid
 from typing import List, Optional
 
@@ -17,8 +18,10 @@ from shared.middleware.tenant import get_tenant_id
 from ..models.analysis import Analysis
 from ..models.agent_turn import AgentTurn
 from ..agents.summarizer import SummarizerAgent
-from ..agents.quiz_generator import QuizGeneratorAgent  # New agent
-from ..agents.concept_mapper import ConceptMapperAgent  # New agent
+from ..agents.quiz_generator import QuizGeneratorAgent
+from ..agents.concept_mapper import ConceptMapperAgent
+
+logger = logging.getLogger(__name__)
 
 
 async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
@@ -43,6 +46,8 @@ class AnalysisCreateResponse(BaseModel):
     document_id: uuid.UUID
     status: str
     agents_requested: List[str]
+    # fix (M7/L4): surface skipped agents in response instead of silent continue
+    skipped_agents: List[str] = Field(default_factory=list, description="Agent names not recognised and skipped")
     model_config = ConfigDict(from_attributes=True)
 
 class AnalysisOut(BaseModel):
@@ -84,17 +89,14 @@ async def create_analysis(
 ):
     """
     Start a new analysis job for a document.
-    
-    This endpoint:
-    1. Validates the document exists and is processed.
-    2. Creates an Analysis record.
-    3. Spawns agent tasks (summarizer, concept_mapper, quiz_generator, etc.).
-    4. Returns immediately with the analysis ID.
+
+    1. Creates an Analysis record.
+    2. Dispatches each requested agent in turn.
+    3. Returns with the analysis ID and any skipped agent names.
     """
-    # Create Analysis record
     analysis_id = uuid.uuid4()
     agents_list = request.agents if request.agents else ["summarizer"]
-    
+
     stmt = insert(Analysis).values(
         id=analysis_id,
         tenant_id=tenant_id,
@@ -106,12 +108,11 @@ async def create_analysis(
     )
     await db.execute(stmt)
     await db.flush()
-    
-    # Start agent tasks (synchronous for now - in production, use Celery/asyncio)
-    # This is a simplified version
+
     agent_results = []
     total_tokens = 0
-    
+    skipped_agents: List[str] = []  # fix: was silently skipped with bare `continue`
+
     for agent_name in agents_list:
         agent_instance = None
         if agent_name == "summarizer":
@@ -121,12 +122,17 @@ async def create_analysis(
         elif agent_name == "quiz_generator":
             agent_instance = QuizGeneratorAgent()
         else:
-            # Unknown agent - skip or raise error
+            # fix (M7/L4): log warning and record in response instead of silent skip
+            logger.warning(
+                "create_analysis: unknown agent '%s' requested for analysis %s — skipping",
+                agent_name,
+                analysis_id,
+            )
+            skipped_agents.append(agent_name)
             continue
-        
-        # Create AgentTurn record
+
         turn_id = uuid.uuid4()
-        prompt_text = f"Placeholder prompt for {agent_name} agent"  # Placeholder prompt
+        prompt_text = f"Placeholder prompt for {agent_name} agent"
         turn_stmt = insert(AgentTurn).values(
             id=turn_id,
             analysis_id=analysis_id,
@@ -137,21 +143,16 @@ async def create_analysis(
         )
         await db.execute(turn_stmt)
         await db.flush()
-        
-        # In production: Fetch chunk_ids for the document
-        chunk_ids = [uuid.uuid4()]  # Placeholder
-        
-        # Run agent
+
+        chunk_ids = [uuid.uuid4()]  # Placeholder — production: fetch real chunk_ids
+
         try:
             result = await agent_instance.run(request.document_id, chunk_ids, {
                 "tenant_id": tenant_id,
                 "target_audience": request.target_audience,
             })
-            
-            # Update AgentTurn
             tokens_used = result.get("tokens_used", 0)
             total_tokens += tokens_used
-            
             await db.execute(
                 update(AgentTurn)
                 .where(AgentTurn.id == turn_id)
@@ -162,7 +163,6 @@ async def create_analysis(
                     tokens_used=tokens_used,
                 )
             )
-            
             agent_results.append(result)
         except Exception as e:
             await db.execute(
@@ -170,25 +170,24 @@ async def create_analysis(
                 .where(AgentTurn.id == turn_id)
                 .values(status="failed", error_message=str(e))
             )
-            # Continue with other agents even if one fails
-    
-    # Update Analysis status
+
     await db.execute(
         update(Analysis)
         .where(Analysis.id == analysis_id)
         .values(
             status="completed",
             input_tokens=total_tokens,
-            output_tokens=total_tokens,  # Placeholder
+            output_tokens=total_tokens,
         )
     )
     await db.commit()
-    
+
     return AnalysisCreateResponse(
         id=analysis_id,
         document_id=request.document_id,
         status="completed",
         agents_requested=agents_list,
+        skipped_agents=skipped_agents,
     )
 
 @router.get("/analyses/{analysis_id}", response_model=AnalysisOut, tags=["analyses"])

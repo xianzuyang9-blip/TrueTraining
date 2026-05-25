@@ -1,24 +1,30 @@
 import os
 import uuid
 from pathlib import Path
-from typing import List, Optional
+from typing import AsyncGenerator, List, Optional
 
+import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, insert, update, delete
+from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.db.session import get_db
 from shared.middleware.tenant import get_tenant_id
 from ..celery_worker import process_document_task
 from ..models.document import Document
 from ..models.chunk import DocumentChunk
 from ..models.embedding import DocumentEmbedding
 
-async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
+
+async def get_tenant_db(
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
+) -> AsyncGenerator[AsyncSession, None]:
     """Get database session scoped to tenant."""
     async for session in get_db(tenant_id):
         yield session
+
 
 router = APIRouter()
 
@@ -54,64 +60,56 @@ class ChunkOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 # ---------------------------------------------------------------------------
-# Helpers – minimal implementations
+# Helpers
 # ---------------------------------------------------------------------------
-def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID) -> str:
-    """Save uploaded file to a tenant‑scoped directory and return absolute path.
-    For now we keep files on the local filesystem under ./data/<tenant>/<doc_id>.
+async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID) -> str:
+    """Save uploaded file to a tenant-scoped directory and return absolute path.
+    Uses aiofiles to avoid blocking the event loop during file I/O.
     """
     base_dir = Path("./data") / str(tenant_id)
     base_dir.mkdir(parents=True, exist_ok=True)
     dest_path = base_dir / f"{doc_id}{Path(file.filename).suffix}"
-    # Write synchronously – acceptable for small test files
-    with dest_path.open("wb") as out:
-        content = file.file.read()
-        out.write(content)
+    async with aiofiles.open(dest_path, "wb") as out:
+        content = await file.read()
+        await out.write(content)
     return str(dest_path)
 
 def _dummy_embedding(dim: int = 1536) -> List[float]:
-    """Return a zero‑vector of the required dimension.
-    This placeholder lets us populate the embeddings table without calling an external provider.
-    """
+    """Return a zero-vector of the required dimension."""
     return [0.0] * dim
 
 def _chunk_text(content: str, max_chars: int = 750) -> List[str]:
-    """Very naive chunker – split on double newlines and then enforce max length.
-    Real implementation would use tokenizers and overlap.
-    """
+    """Naive chunker — split on double newlines then enforce max length."""
     paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
     chunks: List[str] = []
     for para in paragraphs:
         if len(para) <= max_chars:
             chunks.append(para)
         else:
-            # split long paragraph into fixed‑size pieces
             for i in range(0, len(para), max_chars):
                 chunks.append(para[i : i + max_chars])
     return chunks
 
 def _extract_text(file_path: str, content_type: str) -> str:
-    """Extract raw text from supported file types.
-    Supports PDF (pdfminer), DOCX (python‑docx), and plain text.
-    Returns an empty string on failure.
-    """
+    """Extract raw text from supported file types (PDF, DOCX, plain text)."""
     try:
         if content_type == "application/pdf":
             from pdfminer.high_level import extract_text
             return extract_text(file_path)
-        elif content_type in {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword"}:
+        elif content_type in {
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/msword",
+        }:
             import docx
             doc = docx.Document(file_path)
             return "\n".join(p.text for p in doc.paragraphs)
         else:
-            # treat as plain text
             return Path(file_path).read_text(errors="ignore")
-    except Exception as exc:
-        # In production we would log this error
+    except Exception:
         return ""
 
 # ---------------------------------------------------------------------------
-# Background processing task
+# Background processing (called by Celery worker via shared helpers above)
 # ---------------------------------------------------------------------------
 async def _process_document(
     doc_id: uuid.UUID,
@@ -120,18 +118,16 @@ async def _process_document(
     content_type: str,
 ) -> None:
     """Extract text, chunk, embed and update DB rows.
-    This runs synchronously as part of the upload request; any errors are caught
-    and stored on the corresponding Document row.
+    The Celery worker (celery_worker.py) imports the shared helpers
+    (_extract_text, _chunk_text, _dummy_embedding) directly, so both
+    paths share the same logic with no duplication.
     """
-    # Open a fresh DB session scoped to the tenant
     async for db in get_db(tenant_id):
         try:
             raw_text = _extract_text(file_path, content_type)
             if not raw_text:
                 raise RuntimeError("Failed to extract text from uploaded file")
-            # Chunk the text
             chunks = _chunk_text(raw_text)
-            # Insert chunks and dummy embeddings
             for idx, chunk_text in enumerate(chunks):
                 chunk_stmt = insert(DocumentChunk).values(
                     id=uuid.uuid4(),
@@ -143,7 +139,6 @@ async def _process_document(
                 ).returning(DocumentChunk.id)
                 result = await db.execute(chunk_stmt)
                 chunk_id = result.scalar_one()
-                # Dummy embedding
                 embed_stmt = insert(DocumentEmbedding).values(
                     id=uuid.uuid4(),
                     chunk_id=chunk_id,
@@ -154,7 +149,6 @@ async def _process_document(
                     provider="local",
                 )
                 await db.execute(embed_stmt)
-            # Mark document as processed
             await db.execute(
                 update(Document)
                 .where(Document.id == doc_id)
@@ -179,15 +173,13 @@ async def upload_document(
     tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> DocumentCreateResponse:
-    # Basic validation – limit size to 20 MiB for demo purposes
     max_bytes = 20 * 1024 * 1024
     contents = await file.read()
     if len(contents) > max_bytes:
         raise HTTPException(status_code=413, detail="File too large")
-    # Reset file pointer for later save
-    file.file.seek(0)
+    await file.seek(0)
     doc_id = uuid.uuid4()
-    storage_path = _save_upload(file, tenant_id, doc_id)
+    storage_path = await _save_upload(file, tenant_id, doc_id)
     stmt = insert(Document).values(
         id=doc_id,
         tenant_id=tenant_id,
@@ -198,12 +190,9 @@ async def upload_document(
         status="uploaded",
     )
     await db.execute(stmt)
-    # Enqueue background processing via Celery – the task will
-    # extract text, chunk, embed and update the document status.
     if hasattr(process_document_task, "delay"):
         process_document_task.delay(str(doc_id), str(tenant_id), storage_path, file.content_type)
     else:
-        # Fallback for environments without Celery – run synchronously
         process_document_task(str(doc_id), str(tenant_id), storage_path, file.content_type)
     await db.commit()
     return DocumentCreateResponse(id=doc_id, status="uploaded", filename=file.filename)
@@ -258,9 +247,7 @@ async def search_chunks(
     db: AsyncSession = Depends(get_tenant_db),
     limit: int = Query(10, ge=1, le=100),
 ) -> List[ChunkOut]:
-    """Very naive similarity search – in production we would embed the query and use
-    pgvector `<->` distance. For this stub we just return the first *limit* chunks.
-    """
+    """Naive similarity search stub — in production use pgvector <-> distance."""
     stmt = (
         select(DocumentChunk)
         .where(DocumentChunk.document_id == doc_id)
