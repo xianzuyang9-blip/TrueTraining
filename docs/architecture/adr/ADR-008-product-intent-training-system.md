@@ -1,7 +1,8 @@
 # ADR-008: Product Intent — Document-to-Interactive Training System
 
-**Status:** Proposed  
-**Date:** 2026-05-24  
+**Status:** Accepted
+**Date:** 2026-05-24
+**Amended:** 2026-05-25
 **Deciders:** True Training Platform Team
 
 ---
@@ -41,7 +42,7 @@ The system **MUST** treat every document as a curriculum source and produce a st
 ## Canonical Pipeline
 
 ```
-Document 
+Document
   ↓
 Ingestion Service (Chunking + Structuring)
   ↓
@@ -59,6 +60,8 @@ Governance Service (Audit + Trace)
   ↓
 Published Training Package ("Republic Format")
 ```
+
+The **Pipeline Orchestrator** (see ADR-009) coordinates step sequencing, provenance tracking, and artifact assembly across this pipeline.
 
 ---
 
@@ -155,24 +158,13 @@ Governance is part of execution, not optional logging.
 
 ## Required New Services
 
-1. **curriculum-engine**
-   - Converts raw knowledge → structured curriculum
-   - Sequences learning paths
-   - Generates learning objectives
+1. **curriculum-engine** — Converts raw knowledge → structured curriculum; sequences learning paths; generates learning objectives
+2. **pedagogy-engine** — Turns explanations into teachable lessons; ensures clarity, scaffolding, progression
+3. **quiz-engine** — Generates assessments from content; scoring rules; difficulty calibration
+4. **module-renderer** — Converts curriculum → interactive format; produces JSON export; prepares "Republic-ready" packages
+5. **pipeline-orchestrator** — Coordinates step sequencing across the full pipeline (see ADR-009)
 
-2. **pedagogy-engine**
-   - Turns explanations into teachable lessons
-   - Ensures clarity, scaffolding, progression
-
-3. **quiz-engine**
-   - Generates assessments from content
-   - Scoring rules
-   - Difficulty calibration
-
-4. **module-renderer**
-   - Converts curriculum → interactive format
-   - Produces JSON export
-   - Prepares "Republic-ready" packages
+All five services exist in the codebase as of 2026-05-25.
 
 ---
 
@@ -189,13 +181,14 @@ If it does not, it is out of scope.
 ## Definition of Done (Phase 1)
 
 System is complete when:
-- Documents can be ingested
-- Curriculum is generated automatically
-- Quizzes are produced per module
-- Feedback loop logic exists
-- Exportable Republic package is generated
-- Governance audit trail is complete
-- Full pipeline runs end-to-end via `make up`
+- [ ] Documents can be ingested
+- [ ] Curriculum is generated automatically
+- [ ] Quizzes are produced per module
+- [ ] Feedback loop logic exists
+- [ ] Exportable Republic package is generated
+- [ ] Governance audit trail is complete per ADR-004
+- [ ] Full pipeline runs end-to-end via `make up`
+- [ ] AI provider abstraction layer replaces placeholder providers per ADR-010
 
 ---
 
