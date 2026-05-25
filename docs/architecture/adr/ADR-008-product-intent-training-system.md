@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-05-24
-**Amended:** 2026-05-25
+**Amended:** 2026-05-25 (naming: Republic Package → Evidence Package)
 **Deciders:** True Training Platform Team
 
 ---
@@ -58,7 +58,7 @@ Module Renderer (Export Format)
   ↓
 Governance Service (Audit + Trace)
   ↓
-Published Training Package ("Republic Format")
+Evidence Package (structured, auditable training artifact)
 ```
 
 The **Pipeline Orchestrator** (see ADR-009) coordinates step sequencing, provenance tracking, and artifact assembly across this pipeline.
@@ -80,7 +80,7 @@ The system **IS**:
 
 ## Core Output Artifact
 
-The system produces a **Training Package** containing:
+The system produces an **Evidence Package** containing:
 
 1. **Curriculum Structure**
    - Learning objectives
@@ -108,7 +108,7 @@ The system produces a **Training Package** containing:
    - Diagrams as structured JSON (Mermaid-compatible)
    - Flowcharts / concept maps
 
-6. **Export Layer ("Republic Package")**
+6. **Export Layer — Evidence Package Format**
    - JSON export format containing:
      - curriculum
      - modules
@@ -116,6 +116,7 @@ The system produces a **Training Package** containing:
      - metadata
      - versioning
      - `tenant_id` support
+     - presence attestation reference (if TruePresence is active — see ADR-012)
 
 ---
 
@@ -161,7 +162,7 @@ Governance is part of execution, not optional logging.
 1. **curriculum-engine** — Converts raw knowledge → structured curriculum; sequences learning paths; generates learning objectives
 2. **pedagogy-engine** — Turns explanations into teachable lessons; ensures clarity, scaffolding, progression
 3. **quiz-engine** — Generates assessments from content; scoring rules; difficulty calibration
-4. **module-renderer** — Converts curriculum → interactive format; produces JSON export; prepares "Republic-ready" packages
+4. **module-renderer** — Converts curriculum → interactive format; produces JSON export; prepares Evidence Package
 5. **pipeline-orchestrator** — Coordinates step sequencing across the full pipeline (see ADR-009)
 
 All five services exist in the codebase as of 2026-05-25.
@@ -185,7 +186,7 @@ System is complete when:
 - [ ] Curriculum is generated automatically
 - [ ] Quizzes are produced per module
 - [ ] Feedback loop logic exists
-- [ ] Exportable Republic package is generated
+- [ ] Exportable Evidence Package is generated
 - [ ] Governance audit trail is complete per ADR-004
 - [ ] Full pipeline runs end-to-end via `make up`
 - [ ] AI provider abstraction layer replaces placeholder providers per ADR-010

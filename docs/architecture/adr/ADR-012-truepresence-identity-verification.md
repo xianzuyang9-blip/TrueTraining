@@ -2,13 +2,14 @@
 
 **Status:** Accepted
 **Date:** 2026-05-25
+**Amended:** 2026-05-25 (naming: Republic Package → Evidence Package)
 **Deciders:** True Training Platform Team
 
 ---
 
 ## Context
 
-TrueTraining produces structured, auditable training packages. Those packages are delivered to learners who complete assessments and receive certifications or compliance records. In regulated industries — healthcare, government workforce development, financial services, safety-critical operations — a training completion record is only legally and operationally meaningful if it can be attested that **the enrolled person** was the one who completed the training.
+TrueTraining produces structured, auditable training artifacts called Evidence Packages. Those packages are delivered to learners who complete assessments and receive certifications or compliance records. In regulated industries — healthcare, government workforce development, financial services, safety-critical operations — a training completion record is only legally and operationally meaningful if it can be attested that **the enrolled person** was the one who completed the training.
 
 Without an integrity layer, the following attacks on training validity are trivially possible:
 
@@ -76,7 +77,7 @@ PresenceAttestationRecord(
     session_id:           uuid   # training session this covers
     learner_id:           uuid   # enrolled learner
     tenant_id:            uuid   # tenant scope — mandatory
-    course_package_id:    uuid   # Republic Package that was completed
+    evidence_package_id:  uuid   # Evidence Package that was completed
     verified_at_start:    datetime
     verified_at_end:      datetime
     verification_count:   int    # number of successful re-verifications during session
@@ -98,7 +99,7 @@ This record is attached to the governance service's completion event, making the
 
 ## Event Schema
 
-Two new event types are added to `shared/events/schema.py` (see EventType enum):
+Two event types are defined in `shared/events/schema.py`:
 
 ### `PresenceVerifiedEvent` (`presence.session.verified`)
 Emitted when a session completes with continuous presence confirmed throughout.
@@ -107,7 +108,7 @@ Emitted when a session completes with continuous presence confirmed throughout.
 Payload(
     session_id:           uuid
     learner_id:           uuid
-    course_package_id:    uuid
+    evidence_package_id:  uuid   # links to the Evidence Package completed
     attestation_id:       uuid   # links to full PresenceAttestationRecord
     verification_count:   int
     interruption_count:   int    # 0 for a clean session
@@ -123,12 +124,12 @@ Emitted when presence cannot be confirmed during a session. Session is paused; t
 
 ```python
 Payload(
-    session_id:        uuid
-    learner_id:        uuid
-    course_package_id: uuid
-    interrupted_at:    datetime
-    reason:            str   # "face_not_detected" | "identity_mismatch" | "liveness_failed" | "camera_unavailable"
-    resumable:         bool  # per tenant policy
+    session_id:          uuid
+    learner_id:          uuid
+    evidence_package_id: uuid
+    interrupted_at:      datetime
+    reason:              str   # "face_not_detected" | "identity_mismatch" | "liveness_failed" | "camera_unavailable"
+    resumable:           bool  # per tenant policy
 )
 ```
 
@@ -143,6 +144,18 @@ The governance service is the authoritative record of what happened and on whose
 - Tenant policy controls whether `unattested` completions are accepted or rejected
 
 This satisfies the ADR-004 requirement for explainability and auditability extending to the human layer, not just the AI layer.
+
+---
+
+## Relationship to Learner Experience (ADR-013)
+
+The Evidence Package download and completion history surfaced to learners via the learner portal (ADR-013) **MUST** include the attestation status of each completion:
+
+- `attested` — `PresenceVerifiedEvent` received and linked
+- `unattested` — no presence attestation; valid per tenant policy
+- `interrupted` — session was interrupted; tenant policy determines acceptance
+
+Learners can download their `PresenceAttestationRecord` as part of their personal transcript export.
 
 ---
 
@@ -170,16 +183,18 @@ To be explicit, because this has been a source of confusion:
 
 ```
 TrueTraining Pipeline
-  → Produces Republic Package
+  → Produces Evidence Package
         ↓
-Delivery Layer (course player UI)
-  ├─ TruePresence (presence-service)   ← runs alongside, not inside the pipeline
-  └─ Learner interactions + quiz answers
+Delivery Layer (course player UI — see ADR-013)
+  ├── TruePresence (presence-service)   ← runs alongside, not inside the pipeline
+  └── Learner interactions + quiz answers
         ↓
 Governance Service
-  ├─ AnalysisCompletedEvent
-  ├─ PresenceVerifiedEvent             ← links completion to attestation record
-  └─ Completion artifact (attested or unattested)
+  ├── AnalysisCompletedEvent
+  ├── PresenceVerifiedEvent             ← links completion to attestation record
+  └── Completion artifact (attested or unattested)
+        ↓
+Learner Portal (ADR-013)               ← learner views history, downloads artifacts
 ```
 
 ---
@@ -212,7 +227,7 @@ Governance Service
 - [ ] Session-start endpoint: `POST /presence/sessions` — begins a monitored session
 - [ ] Verification endpoint: `POST /presence/sessions/{session_id}/verify` — performs liveness + identity check
 - [ ] Session-complete endpoint: `POST /presence/sessions/{session_id}/complete` — emits `PresenceVerifiedEvent`
-- [ ] `PresenceVerifiedEvent` and `PresenceInterruptedEvent` added to `shared/events/schema.py`
+- [ ] `PresenceVerifiedEvent` and `PresenceInterruptedEvent` present in `shared/events/schema.py`
 - [ ] Governance service consumes `PresenceVerifiedEvent` and attaches attestation to completion record
 - [ ] `mediapipe` + `deepface` dependencies in `presence-service/requirements.txt`
 - [ ] Reference embeddings stored with `tenant_id`-scoped keys
