@@ -106,11 +106,13 @@ async def get_db(
 
     async with _session_factory() as session:
         if tenant_id is not None:
-            # Activate RLS for this session
-            await session.execute(
-                text("SET LOCAL app.current_tenant_id = :tid"),
-                {"tid": str(tenant_id)},
-            )
+            # Activate RLS for this session (PostgreSQL only)
+            dialect = session.bind.dialect.name if session.bind else "postgresql"
+            if dialect == "postgresql":
+                await session.execute(
+                    text("SET LOCAL app.current_tenant_id = :tid"),
+                    {"tid": str(tenant_id)},
+                )
         try:
             yield session
             await session.commit()
