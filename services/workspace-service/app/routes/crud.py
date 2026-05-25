@@ -9,7 +9,7 @@ from .health import HealthResponse
 from ..models import tenant as tenant_model
 from ..models import organization as org_model
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
     """Get database session scoped to tenant."""
@@ -27,8 +27,7 @@ class TenantCreate(TenantBase):
 
 class TenantOut(TenantBase):
     id: uuid.UUID
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class OrganizationBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
