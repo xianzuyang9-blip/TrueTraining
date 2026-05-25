@@ -129,10 +129,13 @@ async def create_analysis(
         
         # Create AgentTurn record
         turn_id = uuid.uuid4()
+        prompt_text = f"Placeholder prompt for {agent_name} agent"  # Placeholder prompt
         turn_stmt = insert(AgentTurn).values(
             id=turn_id,
             analysis_id=analysis_id,
             agent_name=agent_name,
+            role=agent_name,
+            prompt=prompt_text,
             status="running",
         )
         await db.execute(turn_stmt)

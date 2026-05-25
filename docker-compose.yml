@@ -72,7 +72,11 @@ services:
       INGESTION_SERVICE_URL: http://ingestion-service:8003
       ANALYSIS_ENGINE_URL: http://analysis-engine:8004
       CURRICULUM_ENGINE_URL: http://curriculum-engine:8007
+      PEDAGOGY_ENGINE_URL: http://pedagogy-engine:8008
+      QUIZ_ENGINE_URL: http://quiz-engine:8009
+      MODULE_RENDERER_URL: http://module-renderer:8010
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
+      NOTIFICATION_SERVICE_URL: http://notification-service:8006
     depends_on:
       auth-service:
         condition: service_healthy
@@ -156,7 +160,7 @@ services:
       retries: 5
       start_period: 15s
 
-  ese-orchestrator:
+  analysis-engine:
     build:
       context: ./services/analysis-engine
       dockerfile: Dockerfile

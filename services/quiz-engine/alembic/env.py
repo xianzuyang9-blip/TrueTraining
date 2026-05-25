@@ -12,8 +12,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from shared.db.session import Base
-from app.models.curriculum import Curriculum
-from app.models.module import Module
 
 config = context.config
 

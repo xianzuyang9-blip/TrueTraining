@@ -47,12 +47,9 @@ class OrganizationOut(OrganizationBase):
 @router.post("/tenants", response_model=TenantOut, status_code=status.HTTP_201_CREATED)
 async def create_tenant(
     payload: TenantCreate,
-    user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(lambda: get_db()),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
-    # TODO: Add admin role check once auth is implemented
-    # if user.get("role") not in ("super_admin", "admin"):
-    #     raise HTTPException(status_code=403, detail="Admin access required")
+    # TODO: Add admin auth guard once auth service is fully implemented
     new_tenant = tenant_model.Tenant(**payload.dict())
     db.add(new_tenant)
     await db.flush()
@@ -61,7 +58,7 @@ async def create_tenant(
 @router.get("/tenants/{tenant_id}", response_model=TenantOut)
 async def get_tenant(
     tenant_id: uuid.UUID,
-    db: AsyncSession = Depends(lambda: get_db()),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     result = await db.execute(select(tenant_model.Tenant).where(tenant_model.Tenant.id == tenant_id))
     tenant = result.scalar_one_or_none()
@@ -73,7 +70,7 @@ async def get_tenant(
 async def update_tenant(
     tenant_id: uuid.UUID,
     payload: TenantCreate,
-    db: AsyncSession = Depends(lambda: get_db()),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = (
         update(tenant_model.Tenant)
@@ -90,7 +87,7 @@ async def update_tenant(
 @router.delete("/tenants/{tenant_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_tenant(
     tenant_id: uuid.UUID,
-    db: AsyncSession = Depends(lambda: get_db()),
+    db: AsyncSession = Depends(get_tenant_db),
 ):
     stmt = delete(tenant_model.Tenant).where(tenant_model.Tenant.id == tenant_id)
     await db.execute(stmt)
