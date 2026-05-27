@@ -12,6 +12,8 @@ from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
 from shared.middleware.correlation import CorrelationIdMiddleware
 from app.consumers.audit_consumer import AuditConsumer
+from app.routes.health import router as health_router
+from app.routes.audit_events import router as audit_events_router
 
 _log_level = os.getenv("LOG_LEVEL", "INFO")
 logging.basicConfig(level=logging.getLevelName(_log_level), format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -44,3 +46,6 @@ app = FastAPI(
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
+
+app.include_router(health_router)
+app.include_router(audit_events_router, tags=["audit"])

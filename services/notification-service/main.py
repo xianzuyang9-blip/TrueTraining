@@ -12,6 +12,7 @@ from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
 from shared.middleware.correlation import CorrelationIdMiddleware
 from app.consumers.notification_consumer import NotificationConsumer
+from app.routes.health import router as health_router
 
 _log_level = os.getenv("LOG_LEVEL", "INFO")
 logging.basicConfig(level=logging.getLevelName(_log_level), format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -44,3 +45,5 @@ app = FastAPI(
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
+
+app.include_router(health_router)
