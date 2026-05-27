@@ -91,7 +91,10 @@ services:
       MODULE_RENDERER_URL: http://module-renderer:8010
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
       NOTIFICATION_SERVICE_URL: http://notification-service:8006
-    depends_on:
+      PIPELINE_ORCHESTRATOR_URL: http://pipeline-orchestrator:8011
+      LEARNER_PORTAL_URL: http://learner-portal:8013
+      PRESENCE_SERVICE_URL: http://presence-service:8012
+      depends_on:
       auth-service:
         condition: service_healthy
 
@@ -390,10 +393,61 @@ services:
       retries: 5
       start_period: 15s
 
-volumes:
-  postgres_data:
-  redis_data:
-  ollama_data:
+  presence-service:
+    build:
+      context: ./services/presence-service
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8012:8012"
+    environment:
+      SERVICE_NAME: presence-service
+      SERVICE_PORT: 8012
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8012/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  learner-portal:
+    build:
+      context: ./services/learner-portal
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8013:8013"
+    environment:
+      SERVICE_NAME: learner-portal
+      SERVICE_PORT: 8013
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+      PRESENCE_SERVICE_URL: http://presence-service:8012
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8013/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  volumes:
+    postgres_data:
+    redis_data:
+    ollama_data:
 
 networks:
   tt-network:

@@ -19,6 +19,6 @@ COPY shared/ /app/shared/
 # Copy service source
 COPY . .
 
-EXPOSE ${SERVICE_PORT:-8001}
+EXPOSE ${SERVICE_PORT:-8003}
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8001} --reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8003} --reload"]

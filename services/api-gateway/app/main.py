@@ -33,12 +33,15 @@ SERVICES = {
     "workspace": os.getenv("WORKSPACE_SERVICE_URL", "http://workspace-service:8002"),
     "ingestion": os.getenv("INGESTION_SERVICE_URL", "http://ingestion-service:8003"),
     "analysis": os.getenv("ANALYSIS_ENGINE_URL", "http://analysis-engine:8004"),
-    "curriculum": os.getenv("CURRICULUM_ENGINE_URL", "http://curriculum-engine:8005"),
-    "pedagogy": os.getenv("PEDAGOGY_ENGINE_URL", "http://pedagogy-engine:8006"),
-    "quiz": os.getenv("QUIZ_ENGINE_URL", "http://quiz-engine:8007"),
-    "renderer": os.getenv("MODULE_RENDERER_URL", "http://module-renderer:8008"),
-    "governance": os.getenv("GOVERNANCE_SERVICE_URL", "http://governance-service:8009"),
-    "notification": os.getenv("NOTIFICATION_SERVICE_URL", "http://notification-service:8010"),
+    "governance": os.getenv("GOVERNANCE_SERVICE_URL", "http://governance-service:8005"),
+    "notification": os.getenv("NOTIFICATION_SERVICE_URL", "http://notification-service:8006"),
+    "curriculum": os.getenv("CURRICULUM_ENGINE_URL", "http://curriculum-engine:8007"),
+    "pedagogy": os.getenv("PEDAGOGY_ENGINE_URL", "http://pedagogy-engine:8008"),
+    "quiz": os.getenv("QUIZ_ENGINE_URL", "http://quiz-engine:8009"),
+    "renderer": os.getenv("MODULE_RENDERER_URL", "http://module-renderer:8010"),
+    "pipeline": os.getenv("PIPELINE_ORCHESTRATOR_URL", "http://pipeline-orchestrator:8011"),
+    "presence": os.getenv("PRESENCE_SERVICE_URL", "http://presence-service:8012"),
+    "learner": os.getenv("LEARNER_PORTAL_URL", "http://learner-portal:8013"),
 }
 
 # Trusted CORS origins — set CORS_ALLOWED_ORIGINS env var as a comma-separated list.
@@ -49,7 +52,12 @@ ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.st
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("%s starting up", os.getenv("SERVICE_NAME"))
+    app.state.http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(30.0, connect=5.0),
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+    )
     yield
+    await app.state.http_client.aclose()
     logger.info("%s shut down", os.getenv("SERVICE_NAME"))
 
 app = FastAPI(
@@ -118,10 +126,11 @@ async def ingest_and_generate_pipeline(
         "X-Correlation-ID": request.headers.get("X-Correlation-ID", ""),
     }
 
+    client: httpx.AsyncClient = request.app.state.http_client
+
     # Step 1: Trigger Analysis
     logger.info("Step 1: Triggering analysis for document %s", document_id)
-    async with httpx.AsyncClient() as client:
-        analysis_response = await client.post(
+    analysis_response = await client.post(
             f"{SERVICES['analysis']}/analyses",
             json={
                 "document_id": document_id,
@@ -140,8 +149,7 @@ async def ingest_and_generate_pipeline(
 
     # Step 2: Generate Curriculum
     logger.info("Step 2: Generating curriculum from analysis %s", analysis_id)
-    async with httpx.AsyncClient() as client:
-        curriculum_response = await client.post(
+    curriculum_response = await client.post(
             f"{SERVICES['curriculum']}/curricula",
             json={
                 "source_analysis_id": analysis_id,
@@ -160,8 +168,7 @@ async def ingest_and_generate_pipeline(
 
     # Step 3: Generate Lessons
     logger.info("Step 3: Generating lessons from curriculum %s", curriculum_id)
-    async with httpx.AsyncClient() as client:
-        lessons_response = await client.post(
+    lessons_response = await client.post(
             f"{SERVICES['pedagogy']}/lessons",
             json={"curriculum_id": curriculum_id},
             headers=headers,
@@ -176,8 +183,7 @@ async def ingest_and_generate_pipeline(
 
     # Step 4: Generate Quizzes
     logger.info("Step 4: Generating quizzes from lessons %s", lesson_set_id)
-    async with httpx.AsyncClient() as client:
-        quizzes_response = await client.post(
+    quizzes_response = await client.post(
             f"{SERVICES['quiz']}/quizzes",
             json={"lesson_set_id": lesson_set_id},
             headers=headers,
@@ -192,8 +198,7 @@ async def ingest_and_generate_pipeline(
 
     # Step 5: Assemble Training Package
     logger.info("Step 5: Assembling training package")
-    async with httpx.AsyncClient() as client:
-        package_response = await client.post(
+    package_response = await client.post(
             f"{SERVICES['renderer']}/packages",
             json={
                 "curriculum_id": curriculum_id,
@@ -258,25 +263,25 @@ async def _proxy_request(request: Request, service_url: str, path: str):
         "proxy-authorization", "proxy-authenticate", "te", "trailers",
         "upgrade", "transfer-encoding",
     }
-    async with httpx.AsyncClient() as client:
-        url = f"{service_url}/{path}"
-        headers = {
-            key: value
-            for key, value in request.headers.items()
-            if key.lower() not in _STRIPPED_HEADERS
-        }
-        try:
-            response = await client.request(
-                method=request.method,
-                url=url,
-                headers=headers,
-                content=await request.body(),
-                params=request.query_params,
-            )
-            return JSONResponse(
-                status_code=response.status_code,
-                content=response.json() if response.content else {},
-                headers=dict(response.headers),
-            )
-        except httpx.HTTPError as e:
-            raise HTTPException(status_code=502, detail=f"Service unavailable: {str(e)}")
+    client: httpx.AsyncClient = request.app.state.http_client
+    url = f"{service_url}/{path}"
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in _STRIPPED_HEADERS
+    }
+    try:
+        response = await client.request(
+            method=request.method,
+            url=url,
+            headers=headers,
+            content=await request.body(),
+            params=request.query_params,
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"Service unavailable: {str(e)}")
+    return JSONResponse(
+        status_code=response.status_code,
+        content=response.json() if response.content else {},
+        headers=dict(response.headers),
+    )
