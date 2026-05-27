@@ -72,9 +72,11 @@ async def _process_document_in_db(
     file_path: str,
     content_type: str,
 ) -> None:
-    """Shared async processing logic used by both Celery task and inline path."""
-    from .routes.documents import _extract_text, _chunk_text, _dummy_embedding, _publish_event_safely
+    from .routes.documents import _extract_text, _chunk_text, _get_embedding, _publish_event_safely
     from shared.events.schema import BaseEvent, EventType
+
+    _embedding_model = os.getenv("DEFAULT_EMBEDDING_MODEL", "nomic-embed-text")
+    _embedding_provider = os.getenv("AI_PROVIDER", "ollama")
 
     async for db in get_db(tenant_uuid):
         try:
@@ -90,9 +92,11 @@ async def _process_document_in_db(
                 ).returning(DocumentChunk.id)
                 result = await db.execute(chunk_stmt)
                 chunk_id = result.scalar_one()
+                embedding = await _get_embedding(chunk_text)
                 await db.execute(insert(DocumentEmbedding).values(
                     id=uuid.uuid4(), chunk_id=chunk_id, document_id=doc_uuid,
-                    tenant_id=tenant_uuid, embedding=_dummy_embedding(), model="dummy", provider="local",
+                    tenant_id=tenant_uuid, embedding=embedding,
+                    model=_embedding_model, provider=_embedding_provider,
                 ))
                 chunk_count += 1
             await db.execute(
@@ -104,7 +108,7 @@ async def _process_document_in_db(
                 event_type=EventType.DOCUMENT_EMBEDDED,
                 tenant_id=tenant_uuid,
                 producer_service="ingestion-service",
-                payload={"document_id": str(doc_uuid), "chunk_count": chunk_count, "model": "dummy", "provider": "local"},
+                payload={"document_id": str(doc_uuid), "chunk_count": chunk_count, "model": _embedding_model, "provider": _embedding_provider},
             ))
         except Exception as exc:
             logger.error("Document processing failed for %s: %s", doc_uuid, exc, exc_info=True)

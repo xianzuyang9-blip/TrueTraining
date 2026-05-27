@@ -36,7 +36,12 @@ _PUBLIC_PATHS = {
     "/redoc",
 }
 
-_JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
+_JWT_SECRET = os.getenv("JWT_SECRET", "")
+if not _JWT_SECRET:
+    if os.getenv("ENVIRONMENT", "development") == "production":
+        raise RuntimeError("JWT_SECRET must be set in production")
+    _JWT_SECRET = "dev-secret-change-me"
+    logger.warning("JWT_SECRET not set — using insecure dev default. Set JWT_SECRET in production.")
 _JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 
 
@@ -167,3 +172,41 @@ def get_tenant_id(request: Request) -> uuid.UUID:
             detail="Tenant context is required.",
         )
     return tenant_id
+
+
+def _decode_jwt_payload(request: Request) -> Optional[dict]:
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header[len("Bearer "):]
+    try:
+        from jose import jwt as jose_jwt
+        return jose_jwt.decode(token, _JWT_SECRET, algorithms=[_JWT_ALGORITHM])
+    except Exception:
+        return None
+
+
+def get_user_id(request: Request) -> uuid.UUID:
+    """
+    FastAPI dependency: extracts user_id (sub) from JWT or raises 401.
+
+    Usage:
+    @router.post("/audit-events")
+    async def create_audit_event(
+        user_id: uuid.UUID = Depends(get_user_id),
+    ):
+        ...
+    """
+    payload = _decode_jwt_payload(request)
+    if payload is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user required.",
+        )
+    sub = payload.get("sub")
+    if not sub:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: missing subject.",
+        )
+    return uuid.UUID(str(sub))

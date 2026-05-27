@@ -6,6 +6,7 @@ from app.routes.health import router as health_router
 from app.routes.crud import router as crud_router
 from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
+from shared.middleware.correlation import CorrelationIdMiddleware
 
 _log_level = os.getenv("LOG_LEVEL", "INFO")
 logging.basicConfig(level=logging.getLevelName(_log_level), format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -17,5 +18,6 @@ ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.st
 app = FastAPI(title=f"True Training — {os.getenv('SERVICE_NAME','service')}", version="0.1.0", lifespan=create_lifespan("workspace-service"))
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 app.include_router(health_router)
 app.include_router(crud_router)

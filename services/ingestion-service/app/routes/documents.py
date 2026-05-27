@@ -3,6 +3,7 @@ Ingestion Service Routes - API Endpoints for document management.
 """
 
 import logging
+import os
 import uuid
 from pathlib import Path
 from typing import AsyncGenerator, List, Optional
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, insert, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.db.session import get_db
+from shared.db.session import get_tenant_db
 from shared.middleware.tenant import get_tenant_id
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
@@ -25,6 +26,9 @@ from ..models.embedding import DocumentEmbedding
 
 logger = logging.getLogger(__name__)
 
+_EMBEDDING_MODEL = os.getenv("DEFAULT_EMBEDDING_MODEL", "nomic-embed-text")
+_EMBEDDING_PROVIDER = os.getenv("AI_PROVIDER", "ollama")
+
 ALLOWED_CONTENT_TYPES = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -33,12 +37,6 @@ ALLOWED_CONTENT_TYPES = {
     "text/markdown",
     "text/csv",
 }
-
-async def get_tenant_db(
-    tenant_id: uuid.UUID = Depends(get_tenant_id),
-) -> AsyncGenerator[AsyncSession, None]:
-    async for session in get_db(tenant_id):
-        yield session
 
 
 router = APIRouter()
@@ -55,7 +53,6 @@ class DocumentOut(BaseModel):
     filename: str
     content_type: str
     size_bytes: int
-    storage_path: str
     status: str
     error_message: Optional[str] = None
     uploaded_by: Optional[uuid.UUID] = None
@@ -81,8 +78,14 @@ async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID
         await out.write(content)
     return str(dest_path)
 
-def _dummy_embedding(dim: int = 1536) -> List[float]:
-    return [0.0] * dim
+async def _get_embedding(text: str) -> List[float]:
+    try:
+        from shared.embedding import get_embedder
+        embedder = get_embedder()
+        return await embedder.embed(text, model=_EMBEDDING_MODEL)
+    except Exception as exc:
+        logger.warning("Embedding call failed, falling back to zero vector: %s", exc)
+        return [0.0] * 1536
 
 def _chunk_text(content: str, max_chars: int = 750) -> List[str]:
     paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
@@ -201,7 +204,13 @@ async def download_document(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    return FileResponse(path=doc.storage_path, filename=doc.filename, media_type=doc.content_type)
+    storage_path = Path(doc.storage_path).resolve()
+    tenant_dir = Path("./data").joinpath(str(tenant_id)).resolve()
+    if not str(storage_path).startswith(str(tenant_dir)):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if not storage_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    return FileResponse(path=str(storage_path), filename=doc.filename, media_type=doc.content_type)
 
 
 @router.get("/documents/{doc_id}/search", tags=["documents"])

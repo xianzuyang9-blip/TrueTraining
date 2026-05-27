@@ -40,10 +40,10 @@ def upgrade() -> None:
     op.execute("CREATE INDEX IF NOT EXISTS idx_audit_tenant_created ON audit_events (tenant_id, created_at DESC)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_events (event_type)")
     op.execute("""
-        CREATE OR REPLACE RULE no_update_audit AS ON UPDATE TO audit_events DO INSTEAD NOTHING
+    CREATE OR REPLACE RULE no_update_audit AS ON UPDATE TO audit_events DO INSTEAD (SELECT raise_exception('audit_events are immutable', 'TT001'))
     """)
     op.execute("""
-        CREATE OR REPLACE RULE no_delete_audit AS ON DELETE TO audit_events DO INSTEAD NOTHING
+    CREATE OR REPLACE RULE no_delete_audit AS ON DELETE TO audit_events DO INSTEAD (SELECT raise_exception('audit_events are immutable', 'TT001'))
     """)
     op.create_table(
         "policy_violations",

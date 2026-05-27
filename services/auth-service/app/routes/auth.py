@@ -30,7 +30,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-_JWT_SECRET = os.environ.get("JWT_SECRET", "dev-secret-change-me")
+_JWT_SECRET = os.environ.get("JWT_SECRET", "")
+if not _JWT_SECRET:
+    if os.environ.get("ENVIRONMENT", "development") == "production":
+        raise RuntimeError("JWT_SECRET must be set in production")
+    _JWT_SECRET = "dev-secret-change-me"
+    logger.warning("JWT_SECRET not set — using insecure dev default. Set JWT_SECRET in production.")
 _JWT_ALGORITHM = os.environ.get("JWT_ALGORITHM", "HS256")
 _JWT_EXPIRE_M = int(os.environ.get("JWT_EXPIRE_MINUTES", "60"))
 

@@ -8,15 +8,17 @@ the full document-to-training pipeline.
 from __future__ import annotations
 import logging
 import os
+import uuid
 from contextlib import asynccontextmanager
 from typing import Dict, Any
 
 import httpx
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from shared.middleware.tenant import TenantMiddleware
+from shared.middleware.tenant import TenantMiddleware, get_tenant_id, get_user_id
+from shared.middleware.correlation import CorrelationIdMiddleware
 
 _log_level = os.getenv("LOG_LEVEL", "INFO")
 logging.basicConfig(
@@ -63,6 +65,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(TenantMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 
 # =============================================================
 # Health Check
@@ -79,9 +82,12 @@ async def health():
 @app.post("/pipeline/ingest-and-generate")
 async def ingest_and_generate_pipeline(
     request: Request,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
+    user_id: uuid.UUID = Depends(get_user_id),
 ):
     """
     Orchestrate the full document-to-training pipeline.
+    Requires authenticated user with valid JWT.
 
     Request body:
     {
@@ -106,8 +112,11 @@ async def ingest_and_generate_pipeline(
     if not document_id:
         raise HTTPException(status_code=400, detail="document_id is required")
 
-    tenant_id = request.headers.get("X-Tenant-Id")
-    headers = {"X-Tenant-Id": tenant_id} if tenant_id else {}
+    headers = {
+        "X-Tenant-Id": str(tenant_id),
+        "Authorization": request.headers.get("Authorization", ""),
+        "X-Correlation-ID": request.headers.get("X-Correlation-ID", ""),
+    }
 
     # Step 1: Trigger Analysis
     logger.info("Step 1: Triggering analysis for document %s", document_id)
@@ -243,13 +252,18 @@ async def proxy_renderer(request: Request, path: str):
     return await _proxy_request(request, SERVICES["renderer"], path)
 
 async def _proxy_request(request: Request, service_url: str, path: str):
-    """Proxy request to backend service, forwarding all original headers."""
+    """Proxy request to backend service, forwarding only safe headers."""
+    _STRIPPED_HEADERS = {
+        "host", "content-length", "connection", "keep-alive",
+        "proxy-authorization", "proxy-authenticate", "te", "trailers",
+        "upgrade", "transfer-encoding",
+    }
     async with httpx.AsyncClient() as client:
         url = f"{service_url}/{path}"
         headers = {
             key: value
             for key, value in request.headers.items()
-            if key.lower() not in ["host", "content-length"]
+            if key.lower() not in _STRIPPED_HEADERS
         }
         try:
             response = await client.request(

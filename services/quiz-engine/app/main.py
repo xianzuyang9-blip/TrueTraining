@@ -18,6 +18,7 @@ from .routes.quizzes import router as quizzes_router
 from shared.db.session import init_db
 from shared.events.bus import init_event_bus
 from shared.middleware.tenant import TenantMiddleware
+from shared.middleware.correlation import CorrelationIdMiddleware
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -46,5 +47,6 @@ app = FastAPI(
 )
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 app.include_router(health_router)
 app.include_router(quizzes_router)

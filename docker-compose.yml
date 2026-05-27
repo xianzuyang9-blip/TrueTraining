@@ -42,16 +42,30 @@ services:
     image: redis:7-alpine
     <<: *service-defaults
     ports:
-      - "6379:6379"
+    - "6379:6379"
     volumes:
-      - redis_data:/data
-      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf
+    - redis_data:/data
+    - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf
     command: redis-server /usr/local/etc/redis/redis.conf
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    <<: *service-defaults
+    ports:
+    - "11434:11434"
+    volumes:
+    - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/version || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
   # -----------------------------------------------------------
   # PLATFORM SERVICES
@@ -144,14 +158,17 @@ services:
       REDIS_URL: redis://redis:6379
       AUTH_SERVICE_URL: http://auth-service:8001
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-openai}
-      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-text-embedding-3-small}
-    depends_on:
+      OLLAMA_BASE_URL: http://ollama:11434
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      AI_MODEL: ${AI_MODEL:-llama3.2}
+      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-ollama}
+      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-nomic-embed-text}
+      depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      ollama:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8003/health || exit 1"]
@@ -174,12 +191,17 @@ services:
       REDIS_URL: redis://redis:6379
       AUTH_SERVICE_URL: http://auth-service:8001
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
-      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-openai}
-    depends_on:
+      OLLAMA_BASE_URL: http://ollama:11434
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      AI_MODEL: ${AI_MODEL:-llama3.2}
+      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-ollama}
+      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-nomic-embed-text}
+      depends_on:
       postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -371,6 +393,7 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  ollama_data:
 
 networks:
   tt-network:
