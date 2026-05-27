@@ -1,128 +1,191 @@
-# ADR-009: Pipeline Orchestrator as Cross-Pipeline Coordination Service
+# ADR-009: Pipeline Orchestrator Service
 
 **Status:** Accepted
 **Date:** 2026-05-25
+**Amended:** 2026-05-25 (naming: Republic Package → Evidence Package)
 **Deciders:** True Training Platform Team
 
 ---
 
 ## Context
 
-The document → training pipeline defined in ADR-008 consists of six sequential stages spanning five separate services:
+ADR-008 defines TrueTraining's canonical pipeline:
 
 ```
-Ingestion → Analysis → Curriculum → Pedagogy → Quiz → Module Renderer
+Document → Ingestion → Analysis → Curriculum → Pedagogy → Quiz → Renderer → Evidence Package
 ```
 
-Each stage is an independent service with its own API, database scope, and event contract. Without a coordination layer, the following problems emerge:
+As the system grew from a single analysis service toward a multi-stage compilation pipeline, three problems emerged that individual services cannot solve in isolation:
 
-1. **Sequencing ambiguity** — no single service is responsible for knowing when to trigger the next stage
-2. **Provenance gaps** — each stage produces an artifact; there is no cross-stage record linking source document → curriculum → lessons → quizzes → package
-3. **Partial failure handling** — if pedagogy-engine fails mid-pipeline, no service has the context to retry or report the correct failure state to the caller
-4. **Prompt versioning** — prompts used across stages must be versioned and reproducible; distributing this responsibility across six services creates drift
+### Problem 1: Sequencing Ambiguity
+Each service publishes events and subscribes to others, but no single service owns the question: *"Has the full pipeline for this document completed successfully?"* Without an orchestrator, a partially-failed pipeline produces no error signal — it simply stops.
 
-The `api-gateway` is not appropriate for this role — it is a routing and auth boundary, not a business logic coordinator. Individual stage services must not know about each other (ADR-002 isolation principle).
+### Problem 2: Provenance Gaps
+The governance service (ADR-004) requires a complete audit trail from document upload to Evidence Package assembly. In a pure choreography model, reconstructing the provenance chain requires correlating events across six services — fragile and query-expensive.
+
+### Problem 3: Partial Failure Handling
+If the pedagogy-engine fails after the curriculum-engine has succeeded, the system needs to know: retry pedagogy only, or restart from ingestion? Without an orchestrator tracking step-level state, the only safe option is a full restart.
+
+### Problem 4: Prompt Version Binding
+The Evidence Package must record exactly which prompt version produced each output. In a choreography model, prompt versioning is local to each service and never assembled into a single provenance record.
 
 ---
 
 ## Decision
 
-A dedicated **`pipeline-orchestrator`** service is introduced to own cross-pipeline coordination. It is the single service that:
+A dedicated **`pipeline-orchestrator`** service is introduced. It is the **sole owner** of:
 
-1. Receives a pipeline execution request (document ID + tenant ID + configuration)
-2. Sequences calls to each stage service in order
-3. Records a `ProvenanceRecord` for every generated artifact at every stage
-4. Maintains a `PromptRegistry` as the authoritative versioned store of all prompts used in generation
-5. Tracks `GenerationMetrics` (tokens, cost, latency) per stage per run
-6. Reports pipeline-level status and failure context back to the caller
-
-**The pipeline-orchestrator does NOT:**
-- Perform any AI inference itself
-- Own any tenant data (no database tables with tenant-owned content)
-- Duplicate business logic that belongs to a stage service
-- Replace the event bus — stage services still emit ADR-006 events independently
+1. Pipeline run state (which steps have completed, which are pending, which have failed)
+2. The assembled `ProvenanceRecord` for each pipeline run
+3. Step retry logic and failure escalation
+4. The final Evidence Package assembly trigger — only the orchestrator instructs module-renderer to assemble
+5. The `PromptRegistry` — versioned prompt store that all pipeline services query at runtime
 
 ---
 
-## Provenance Contract
+## What the Orchestrator Owns vs. Does Not Own
 
-Every artifact produced by the pipeline carries a `ProvenanceRecord`:
+| Concern | Owner |
+|---|---|
+| Pipeline run state | `pipeline-orchestrator` |
+| `ProvenanceRecord` assembly | `pipeline-orchestrator` |
+| Step retry + failure escalation | `pipeline-orchestrator` |
+| Evidence Package assembly trigger | `pipeline-orchestrator` |
+| `PromptRegistry` (versioned prompts) | `pipeline-orchestrator` |
+| Document chunking and embedding | `ingestion-service` |
+| Semantic analysis and agent turns | `analysis-engine` |
+| Curriculum structure generation | `curriculum-engine` |
+| Lesson generation | `pedagogy-engine` |
+| Quiz and assessment generation | `quiz-engine` |
+| JSON export rendering | `module-renderer` |
+| Audit event persistence | `governance-service` |
+| Tenant data tables | `workspace-service` |
+| AI inference | Provider via ADR-010 abstraction |
+
+The orchestrator **does not perform inference, does not hold tenant data tables, and does not replace the event bus.** It reads events and issues commands; it does not become a synchronous bottleneck.
+
+---
+
+## ProvenanceRecord Contract
 
 ```python
 ProvenanceRecord(
-    artifact_id:      uuid  # ID of the generated artifact
-    artifact_type:    str   # "analysis" | "curriculum" | "lesson" | "quiz" | "package"
-    source_id:        uuid  # ID of the artifact this was generated from
-    source_type:      str   # type of the source artifact
-    generation_run_id: uuid # groups all artifacts from one pipeline execution
-    model_used:       str   # AI model identifier
-    prompt_version:   str   # version string from PromptRegistry
-    parameters:       dict  # generation parameters used
-    tenant_id:        uuid  # tenant ownership — mandatory, no exceptions
+    run_id:           uuid     # unique ID for this pipeline execution
+    document_id:      uuid     # source document
+    tenant_id:        uuid     # mandatory tenant scope
+    started_at:       datetime
+    completed_at:     datetime | None
+    status:           Literal["running", "completed", "failed", "partial"]
+    steps: list[StepRecord](
+        step_name:      str      # e.g. "ingestion", "analysis", "curriculum"
+        started_at:     datetime
+        completed_at:   datetime | None
+        status:         Literal["pending", "running", "completed", "failed", "skipped"]
+        model:          str      # model used for this step
+        provider:       str      # provider used for this step
+        prompt_version: str      # PromptRegistry key + version hash
+        input_hash:     str      # SHA-256 of step input
+        output_hash:    str      # SHA-256 of step output
+        retry_count:    int
+        error:          str | None
+    )
+    evidence_package_id: uuid | None  # set on successful completion
 )
 ```
 
-The full provenance chain for any artifact is reconstructable by following `source_id` links back to the original document. This satisfies the ADR-004 governance requirement for input/output snapshots at every stage.
+This record is the **definitive audit artifact** for a pipeline run. The governance service stores it in full on `PIPELINE_COMPLETED` or `PIPELINE_FAILED` events.
 
 ---
 
-## Prompt Registry Contract
-
-All prompts used in the pipeline are registered in `PromptRegistry` with a name and version string:
+## PromptRegistry Contract
 
 ```python
-PromptRegistry.register(name="analysis", version="v1", prompt="...")
-PromptRegistry.get(name="analysis", version="v1")  # → str
+class PromptRegistry:
+    def get(self, key: str, version: str = "latest") -> PromptTemplate:
+        """
+        Returns the versioned prompt template for the given key.
+        key format: "{service}.{agent}.{task}"  e.g. "analysis.summarizer.v1"
+        """
+
+    def register(self, key: str, template: str, metadata: dict) -> str:
+        """
+        Registers a new prompt version. Returns the version hash.
+        Breaking changes: register a new key. Never mutate an existing version.
+        """
 ```
 
-Breaking changes to a prompt require a new version string. The version used in each generation run is stored in the `ProvenanceRecord`. This provides reproducibility: any artifact can be regenerated exactly by replaying its `ProvenanceRecord`.
+**Phase 1 limitation:** The PromptRegistry is implemented as an in-memory store. This means prompt versions are lost on service restart. Before production deployment, the registry **MUST** be migrated to a Postgres-backed store with the same interface. This migration is a hard prerequisite for Evidence Package reproducibility guarantees.
 
-**Phase 1 note:** `PromptRegistry` is in-memory. Phase 2 migration to a durable store (Postgres or Redis) is required before production deployment.
+---
+
+## Architecture Position
+
+```
+API Gateway
+    ↓  POST /pipeline/run
+pipeline-orchestrator
+    ├── emits PipelineStepCommand → each service via Redis Streams
+    ├── receives StepCompleted / StepFailed events from each service
+    ├── maintains ProvenanceRecord in memory (Phase 1) / Postgres (Phase 2)
+    ├── queries PromptRegistry for each step before issuing command
+    └── on all steps complete → instructs module-renderer to assemble Evidence Package
+                                → emits PIPELINE_COMPLETED to governance-service
+```
+
+---
+
+## Why Not Pure Choreography?
+
+Choreography (each service subscribes to the previous service's output event) was evaluated and rejected for this pipeline because:
+
+- No single owner of "is the pipeline done?" — detecting completion requires all six services to agree
+- Partial failure recovery requires global state that no individual service can hold
+- Provenance assembly across six services' events is fragile and operationally expensive
+- Prompt versioning bound to individual services cannot produce a single reproducible Evidence Package hash
+
+Choreography remains appropriate for **notification and audit fan-out** (governance, notifications) where no sequencing guarantee is needed. It is not appropriate as the primary coordination mechanism for a sequential compilation pipeline.
+
+---
+
+## Why Not Gateway Orchestration?
+
+Moving orchestration into the API gateway was evaluated and rejected because:
+
+- The gateway is a stateless request router; adding stateful pipeline tracking violates its single responsibility
+- Long-running pipeline runs (minutes) would require the gateway to hold open connections or implement its own state machine — a guaranteed complexity trap
+- Gateway failure would orphan all in-flight pipeline runs
 
 ---
 
 ## Consequences
 
 ### Positive
-- Single place to debug a failed pipeline run — all stage results and provenance records are in one service
-- Prompt changes are centrally versioned and auditable
-- Stage services remain decoupled from each other — they have no knowledge of what came before or after
-- Provenance chain satisfies ADR-004 explainability requirement without each stage service having to implement it independently
+- Single source of truth for pipeline state — operational visibility is immediate
+- Partial failure recovery is safe: retry only the failed step, not the whole pipeline
+- ProvenanceRecord is assembled in one place — governance queries are simple
+- Prompt versioning is centrally enforced — Evidence Package reproducibility is guaranteed
 
 ### Negative
-- Pipeline-orchestrator becomes a coordination bottleneck — if it is unavailable, no new pipelines can be started
-- In-memory `ProvenanceTracker` and `PromptRegistry` are lost on restart in Phase 1 — not acceptable for production
-- Synchronous stage calls (HTTP) within the orchestrator create an availability chain across the pipeline stages
+- Orchestrator becomes a critical path service — it must be reliable
+- In-memory state in Phase 1 means a restart loses all in-flight run state
+- Additional service to operate and monitor
 
 ### Mitigations
-- Phase 1 acceptable: in-memory stores are sufficient for development and integration testing
-- Phase 2 requirement: migrate `ProvenanceTracker` to Postgres; migrate `PromptRegistry` to a durable key-value store
-- Phase 2 requirement: introduce retry logic and dead-letter handling for failed stage calls
-- Availability chain risk is accepted for Phase 1 given the sequential nature of the pipeline; event-driven stage triggering is a Phase 2 option
+- Phase 2: Postgres-backed state store eliminates the restart risk
+- Orchestrator exposes `/health` and `/runs/{run_id}/status` endpoints for observability
+- All events are durable in Redis Streams — a restarted orchestrator can replay from the stream to reconstruct in-flight state (Phase 2)
 
 ---
 
-## Relationship to Other ADRs
+## Phase 1 Definition of Done
 
-| ADR | Relationship |
-|---|---|
-| ADR-001 | `pipeline-orchestrator` is an additional service beyond the Phase 1 inventory; its existence is recorded here |
-| ADR-002 | Orchestrator coordinates the analysis-engine but does not import its internal code — API boundary respected |
-| ADR-004 | Provenance records satisfy the per-stage audit event requirement |
-| ADR-005 | All `ProvenanceRecord` and `GenerationMetrics` objects carry mandatory `tenant_id` |
-| ADR-006 | Stage services still emit independent ADR-006 events; orchestrator does not replace the event bus |
-| ADR-007 | Orchestrator is part of the Phase 1 pipeline; its provenance chain is required for the Phase 1 gate |
-| ADR-008 | Orchestrator coordinates the canonical pipeline defined in ADR-008 |
-
----
-
-## Alternatives Considered
-
-**Gateway-level orchestration:** Route pipeline steps through the api-gateway using a workflow DSL. Rejected — the gateway is a routing boundary, not a business logic layer. Mixing coordination logic into the gateway violates the single-responsibility principle and couples pipeline changes to gateway deployments.
-
-**Event-driven choreography only:** Each stage service listens for the completion event of the previous stage and triggers itself. Rejected for Phase 1 — debugging partial pipeline failures is significantly harder without a central coordinator. May be introduced as a Phase 2 option for high-throughput paths.
-
-**Celery task graph:** Use Celery chained tasks to model the pipeline. Rejected — introduces a Celery dependency on every stage service and complicates the tenant context propagation model.
+- [ ] `pipeline-orchestrator` starts cleanly via `make up`
+- [ ] `POST /pipeline/run` accepts `{document_id, tenant_id}` and returns `run_id`
+- [ ] Orchestrator tracks step state across all six pipeline services
+- [ ] `ProvenanceRecord` is assembled and emitted to governance on completion
+- [ ] `PromptRegistry` is queryable by all pipeline services
+- [ ] Partial failure produces a `PIPELINE_FAILED` event with the failed step identified
+- [ ] Evidence Package assembly is triggered only by the orchestrator
 
 ---
 

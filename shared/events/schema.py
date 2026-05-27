@@ -134,13 +134,13 @@ class AnalysisCompletedEvent(BaseEvent):
     """Emitted by analysis-engine when all agent turns have completed."""
     event_type: EventType = EventType.ANALYSIS_COMPLETED
     class Payload(BaseModel):
-        analysis_id:   uuid.UUID      = Field(description="UUID of the completed analysis.")
-        document_id:   uuid.UUID      = Field(description="UUID of the source document.")
-        model:         str            = Field(description="Primary model used.")
-        provider:      str            = Field(description="Model provider.")
-        duration_ms:   int            = Field(description="Total wall-clock time.")
-        output_tokens: int            = Field(description="Total output tokens across all agents.")
-        agents_used:   List[str]      = Field(description="Names of agents that ran to completion.")
+        analysis_id:   uuid.UUID = Field(description="UUID of the completed analysis.")
+        document_id:   uuid.UUID = Field(description="UUID of the source document.")
+        model:         str       = Field(description="Primary model used.")
+        provider:      str       = Field(description="Model provider.")
+        duration_ms:   int       = Field(description="Total wall-clock time.")
+        output_tokens: int       = Field(description="Total output tokens across all agents.")
+        agents_used:   List[str] = Field(description="Names of agents that ran to completion.")
     payload: Payload  # type: ignore[assignment]
 
 
@@ -153,7 +153,7 @@ class PresenceVerifiedEvent(BaseEvent):
     class Payload(BaseModel):
         session_id:           uuid.UUID = Field(description="UUID of the training session.")
         learner_id:           uuid.UUID = Field(description="UUID of the enrolled learner.")
-        course_package_id:    uuid.UUID = Field(description="UUID of the Republic Package being completed.")
+        evidence_package_id:  uuid.UUID = Field(description="UUID of the Evidence Package being completed (ADR-008).")
         attestation_id:       uuid.UUID = Field(description="UUID of the full PresenceAttestationRecord stored by presence-service.")
         verification_count:   int       = Field(description="Number of successful identity/liveness re-verifications during the session.")
         interruption_count:   int       = Field(description="Number of presence interruptions recorded. 0 for a clean session.")
@@ -170,10 +170,10 @@ class PresenceInterruptedEvent(BaseEvent):
     """
     event_type: EventType = EventType.PRESENCE_SESSION_INTERRUPTED
     class Payload(BaseModel):
-        session_id:        uuid.UUID = Field(description="UUID of the training session.")
-        learner_id:        uuid.UUID = Field(description="UUID of the enrolled learner.")
-        course_package_id: uuid.UUID = Field(description="UUID of the Republic Package being completed.")
-        interrupted_at:    datetime  = Field(description="UTC timestamp of the interruption.")
-        reason:            str       = Field(description="Interruption reason: 'face_not_detected' | 'identity_mismatch' | 'liveness_failed' | 'camera_unavailable'.")
-        resumable:         bool      = Field(description="Whether the session can resume per tenant policy.")
+        session_id:          uuid.UUID = Field(description="UUID of the training session.")
+        learner_id:          uuid.UUID = Field(description="UUID of the enrolled learner.")
+        evidence_package_id: uuid.UUID = Field(description="UUID of the Evidence Package being completed (ADR-008).")
+        interrupted_at:      datetime  = Field(description="UTC timestamp of the interruption.")
+        reason:              str       = Field(description="Interruption reason: 'face_not_detected' | 'identity_mismatch' | 'liveness_failed' | 'camera_unavailable'.")
+        resumable:           bool      = Field(description="Whether the session can resume per tenant policy.")
     payload: Payload  # type: ignore[assignment]
