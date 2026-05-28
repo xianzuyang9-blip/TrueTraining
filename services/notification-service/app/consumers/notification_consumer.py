@@ -90,23 +90,22 @@ async def _consume_stream(bus: EventBus, stream: str, allowed_types: set[str]) -
             title = _EVENT_TITLES.get(event_type, event_type)
             body = _build_body(event_type, payload)
 
-            try:
-                async with _session_factory() as session:
-                    stmt = insert(Notification).values(
-                        tenant_id=tenant_id,
-                        user_id=user_id,
-                        notification_type=event_type,
-                        title=title,
-                        body=body,
-                        metadata=payload if payload else None,
-                        read=False,
-                    )
-                    await session.execute(stmt)
-                    await session.commit()
-            except Exception:
-                logger.exception("Failed to insert notification for %s", event_type)
-
-            await bus.ack(stream, _GROUP, msg_id)
+        try:
+            async with _session_factory() as session:
+                stmt = insert(Notification).values(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    notification_type=event_type,
+                    title=title,
+                    body=body,
+                    metadata=payload if payload else None,
+                    read=False,
+                )
+                await session.execute(stmt)
+                await session.commit()
+                await bus.ack(stream, _GROUP, msg_id)
+        except Exception:
+            logger.exception("Failed to insert notification for %s — NOT acking, message will be redelivered", event_type)
     except asyncio.CancelledError:
         logger.info("Notification consumer for stream %s cancelled", stream)
         raise

@@ -21,4 +21,4 @@ COPY services/presence-service/ /app/
 
 EXPOSE ${SERVICE_PORT:-8012}
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8012} --reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8012}"]

@@ -21,4 +21,4 @@ COPY services/pedagogy-engine/ /app/
 
 EXPOSE ${SERVICE_PORT:-8008}
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8008} --reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8008}"]

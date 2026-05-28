@@ -17,7 +17,6 @@ app.add_middleware(TenantMiddleware)
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from typing import Optional
 
@@ -25,6 +24,8 @@ from fastapi import Request, HTTPException, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
+
+from shared.config import JWT_SECRET as _JWT_SECRET, JWT_ALGORITHM as _JWT_ALGORITHM
 
 logger = logging.getLogger(__name__)
 
@@ -35,14 +36,6 @@ _PUBLIC_PATHS = {
     "/openapi.json",
     "/redoc",
 }
-
-_JWT_SECRET = os.getenv("JWT_SECRET", "")
-if not _JWT_SECRET:
-    if os.getenv("ENVIRONMENT", "development") == "production":
-        raise RuntimeError("JWT_SECRET must be set in production")
-    _JWT_SECRET = "dev-secret-change-me"
-    logger.warning("JWT_SECRET not set — using insecure dev default. Set JWT_SECRET in production.")
-_JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 
 
 class TenantMiddleware(BaseHTTPMiddleware):

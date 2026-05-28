@@ -16,7 +16,8 @@ from sqlalchemy import select, insert, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db.session import get_tenant_db
-from shared.middleware.tenant import get_tenant_id
+from shared.middleware.tenant import get_tenant_id, get_user_id
+from shared.middleware.correlation import get_correlation_id
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
 from ..celery_worker import process_document_task
@@ -128,6 +129,8 @@ async def _publish_event_safely(event: BaseEvent) -> None:
 async def upload_document(
     file: UploadFile = File(...),
     tenant_id: uuid.UUID = Depends(get_tenant_id),
+    user_id: uuid.UUID = Depends(get_user_id),
+    correlation_id: uuid.UUID | None = Depends(get_correlation_id),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> DocumentCreateResponse:
     content_type = file.content_type or "application/octet-stream"
@@ -145,7 +148,7 @@ async def upload_document(
     await db.execute(insert(Document).values(
         id=doc_id, tenant_id=tenant_id, filename=file.filename or "upload",
         content_type=content_type, size_bytes=len(contents),
-        storage_path=storage_path, status="uploaded",
+        storage_path=storage_path, status="uploaded", uploaded_by=user_id,
     ))
     await db.commit()
 
@@ -153,7 +156,8 @@ async def upload_document(
         event_type=EventType.DOCUMENT_UPLOADED,
         tenant_id=tenant_id,
         producer_service="ingestion-service",
-        payload={"document_id": str(doc_id), "filename": file.filename, "content_type": content_type, "size_bytes": len(contents)},
+        correlation_id=correlation_id,
+        payload={"document_id": str(doc_id), "filename": file.filename, "content_type": content_type, "size_bytes": len(contents), "uploaded_by": str(user_id)},
     ))
 
     if hasattr(process_document_task, "delay"):

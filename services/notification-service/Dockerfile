@@ -21,4 +21,4 @@ COPY services/notification-service/ /app/
 
 EXPOSE ${SERVICE_PORT:-8006}
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8006} --reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8006}"]

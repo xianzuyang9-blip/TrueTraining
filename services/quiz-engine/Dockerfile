@@ -21,4 +21,4 @@ COPY services/quiz-engine/ /app/
 
 EXPOSE ${SERVICE_PORT:-8009}
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8009} --reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8009}"]

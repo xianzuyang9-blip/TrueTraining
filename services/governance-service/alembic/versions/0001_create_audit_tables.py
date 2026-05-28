@@ -20,30 +20,44 @@ _GOVERNANCE_TABLES = ["audit_events", "policy_violations"]
 
 def upgrade() -> None:
     op.execute("""
-        CREATE TABLE IF NOT EXISTS audit_events (
-            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-            tenant_id UUID NOT NULL REFERENCES tenants(id),
-            user_id UUID,
-            event_type VARCHAR(128) NOT NULL,
-            producer_service VARCHAR(64) NOT NULL,
-            resource_type VARCHAR(128),
-            resource_id UUID,
-            ai_model VARCHAR(128),
-            ai_provider VARCHAR(64),
-            prompt_hash VARCHAR(64),
-            outcome JSONB,
-            flags TEXT[] DEFAULT '{}',
-            schema_version VARCHAR(16) NOT NULL DEFAULT '1.0',
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
+    CREATE TABLE IF NOT EXISTS audit_events (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        tenant_id UUID NOT NULL REFERENCES tenants(id),
+        user_id UUID,
+        event_type VARCHAR(128) NOT NULL,
+        producer_service VARCHAR(64) NOT NULL,
+        resource_type VARCHAR(128),
+        resource_id UUID,
+        ai_model VARCHAR(128),
+        ai_provider VARCHAR(64),
+        prompt_hash VARCHAR(64),
+        outcome JSONB,
+        flags TEXT[] DEFAULT '{}',
+        schema_version VARCHAR(16) NOT NULL DEFAULT '1.0',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
     """)
     op.execute("CREATE INDEX IF NOT EXISTS idx_audit_tenant_created ON audit_events (tenant_id, created_at DESC)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_events (event_type)")
+
     op.execute("""
-    CREATE OR REPLACE RULE no_update_audit AS ON UPDATE TO audit_events DO INSTEAD (SELECT raise_exception('audit_events are immutable', 'TT001'))
+    CREATE OR REPLACE FUNCTION audit_events_raise_immutable()
+    RETURNS TRIGGER AS $$
+    BEGIN
+        RAISE EXCEPTION 'audit_events are immutable — % operation not permitted', TG_OP;
+        RETURN NULL;
+    END;
+    $$ LANGUAGE plpgsql
     """)
     op.execute("""
-    CREATE OR REPLACE RULE no_delete_audit AS ON DELETE TO audit_events DO INSTEAD (SELECT raise_exception('audit_events are immutable', 'TT001'))
+    CREATE TRIGGER no_update_audit
+    BEFORE UPDATE ON audit_events
+    FOR EACH ROW EXECUTE FUNCTION audit_events_raise_immutable()
+    """)
+    op.execute("""
+    CREATE TRIGGER no_delete_audit
+    BEFORE DELETE ON audit_events
+    FOR EACH ROW EXECUTE FUNCTION audit_events_raise_immutable()
     """)
     op.create_table(
         "policy_violations",
@@ -65,5 +79,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     for table in _GOVERNANCE_TABLES:
         op.execute(f"DROP POLICY IF EXISTS tenant_isolation_{table} ON {table}")
+    op.execute("DROP TRIGGER IF EXISTS no_delete_audit ON audit_events")
+    op.execute("DROP TRIGGER IF EXISTS no_update_audit ON audit_events")
+    op.execute("DROP FUNCTION IF EXISTS audit_events_raise_immutable()")
     op.drop_table("policy_violations")
     op.execute("DROP TABLE IF EXISTS audit_events CASCADE")

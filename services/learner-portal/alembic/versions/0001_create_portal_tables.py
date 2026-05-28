@@ -84,22 +84,12 @@ def upgrade() -> None:
     op.execute("CREATE INDEX IF NOT EXISTS idx_certificates_learner ON certificates (learner_id)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_certificates_enrollment ON certificates (enrollment_id)")
 
-    op.execute("""
-        CREATE OR REPLACE FUNCTION update_updated_at_column()
-        RETURNS TRIGGER AS $$
-        BEGIN
-            NEW.updated_at = NOW();
-            RETURN NEW;
-        END;
-        $$ LANGUAGE plpgsql
-    """)
-
     for table in _TABLES_WITH_UPDATED_AT:
         op.execute(f"""
-            CREATE TRIGGER set_updated_at
-            BEFORE UPDATE ON {table}
-            FOR EACH ROW
-            EXECUTE FUNCTION update_updated_at_column()
+        CREATE TRIGGER set_updated_at
+        BEFORE UPDATE ON {table}
+        FOR EACH ROW
+        EXECUTE FUNCTION update_updated_at_column()
         """)
 
     for table in _PORTAL_TABLES:
@@ -113,8 +103,6 @@ def downgrade() -> None:
 
     for table in _TABLES_WITH_UPDATED_AT:
         op.execute(f"DROP TRIGGER IF EXISTS set_updated_at ON {table}")
-
-    op.execute("DROP FUNCTION IF EXISTS update_updated_at_column() CASCADE")
 
     op.drop_table("certificates")
     op.drop_table("training_sessions")

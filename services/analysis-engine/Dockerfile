@@ -21,4 +21,4 @@ COPY services/analysis-engine/ /app/
 
 EXPOSE ${SERVICE_PORT:-8004}
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8004} --reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8004}"]

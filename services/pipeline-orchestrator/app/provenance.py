@@ -10,7 +10,7 @@ This module provides:
 
 import uuid
 import warnings
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
@@ -32,7 +32,7 @@ class ProvenanceRecord(BaseModel):
     model_used: str
     prompt_version: str
     parameters: Dict[str, Any] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     tenant_id: uuid.UUID
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
@@ -147,7 +147,7 @@ class GenerationMetrics(BaseModel):
     duration_ms: int
     success: bool
     error_message: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     tenant_id: Optional[uuid.UUID] = None
 
 

@@ -81,7 +81,18 @@ class EventBus:
             if "BUSYGROUP" not in str(e):
                 raise
         while True:
-            messages = await self._client.xreadgroup(groupname=group, consumername=consumer, streams={stream_name: ">"}, count=10, block=block_ms)
+            try:
+                messages = await self._client.xreadgroup(groupname=group, consumername=consumer, streams={stream_name: ">"}, count=10, block=block_ms)
+            except aioredis.ConnectionError:
+                logger.warning("Redis connection lost in subscribe — reconnecting in 2s")
+                import asyncio
+                await asyncio.sleep(2)
+                try:
+                    self._client = aioredis.from_url(self._redis_url, encoding="utf-8", decode_responses=True)
+                except Exception:
+                    logger.exception("Redis reconnection failed")
+                    await asyncio.sleep(5)
+                continue
             if not messages:
                 continue
             for _stream, entries in messages:

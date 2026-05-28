@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import uuid
 
 from shared.db.session import get_tenant_db
-from shared.middleware.tenant import get_tenant_id
+from shared.middleware.tenant import get_tenant_id, get_user_id
 from .health import HealthResponse
 from ..models import tenant as tenant_model
 from ..models import organization as org_model
@@ -39,9 +39,10 @@ class OrganizationOut(OrganizationBase):
 @router.post("/tenants", response_model=TenantOut, status_code=status.HTTP_201_CREATED)
 async def create_tenant(
     payload: TenantCreate,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
+    user_id: uuid.UUID = Depends(get_user_id),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    # TODO: Add admin auth guard once auth service is fully implemented
     new_tenant = tenant_model.Tenant(
         name=payload.name,
         slug=payload.slug,

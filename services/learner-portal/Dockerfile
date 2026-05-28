@@ -21,4 +21,4 @@ COPY services/learner-portal/ /app/
 
 EXPOSE ${SERVICE_PORT:-8013}
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8013} --reload"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${SERVICE_PORT:-8013}"]

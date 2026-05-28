@@ -43,19 +43,10 @@ def upgrade() -> None:
     op.execute("CREATE INDEX IF NOT EXISTS idx_presence_sessions_status ON presence_sessions (status)")
 
     op.execute("""
-        CREATE OR REPLACE FUNCTION update_updated_at_column()
-        RETURNS TRIGGER AS $$
-        BEGIN
-            NEW.updated_at = NOW();
-            RETURN NEW;
-        END;
-        $$ LANGUAGE plpgsql
-    """)
-    op.execute("""
-        CREATE TRIGGER set_presence_sessions_updated_at
-            BEFORE UPDATE ON presence_sessions
-            FOR EACH ROW
-            EXECUTE FUNCTION update_updated_at_column()
+    CREATE TRIGGER set_presence_sessions_updated_at
+    BEFORE UPDATE ON presence_sessions
+    FOR EACH ROW
+    EXECUTE FUNCTION update_updated_at_column()
     """)
 
     op.create_table(
@@ -93,5 +84,4 @@ def downgrade() -> None:
     op.drop_table("presence_interruptions")
     op.drop_table("presence_verifications")
     op.execute("DROP TRIGGER IF EXISTS set_presence_sessions_updated_at ON presence_sessions")
-    op.execute("DROP FUNCTION IF EXISTS update_updated_at_column()")
     op.execute("DROP TABLE IF EXISTS presence_sessions CASCADE")

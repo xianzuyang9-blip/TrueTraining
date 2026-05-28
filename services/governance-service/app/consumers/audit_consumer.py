@@ -29,6 +29,10 @@ _STREAM_SUBSCRIPTIONS = {
         "workspace.user.invited",
         "workspace.user.role_changed",
     },
+    "tt:presence": {
+        "presence.session.verified",
+        "presence.session.interrupted",
+    },
 }
 
 _GROUP = "governance-audit-consumer"
@@ -104,26 +108,25 @@ async def _consume_stream(bus: EventBus, stream: str, allowed_types: set[str]) -
             resource_type, resource_id = _extract_resource(event_type, payload)
             ai_model, ai_provider = _extract_ai_info(payload)
 
-            try:
-                async with _session_factory() as session:
-                    stmt = insert(AuditEvent).values(
-                        tenant_id=tenant_id,
-                        user_id=user_id,
-                        event_type=event_type,
-                        producer_service=data.get("producer_service", "unknown"),
-                        resource_type=resource_type,
-                        resource_id=resource_id,
-                        ai_model=ai_model,
-                        ai_provider=ai_provider,
-                        flags=[],
-                        schema_version=data.get("schema_version", "1.0"),
-                    )
-                    await session.execute(stmt)
-                    await session.commit()
-            except Exception:
-                logger.exception("Failed to insert audit event for %s", event_type)
-
-            await bus.ack(stream, _GROUP, msg_id)
+        try:
+            async with _session_factory() as session:
+                stmt = insert(AuditEvent).values(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    event_type=event_type,
+                    producer_service=data.get("producer_service", "unknown"),
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    ai_model=ai_model,
+                    ai_provider=ai_provider,
+                    flags=[],
+                    schema_version=data.get("schema_version", "1.0"),
+                )
+                await session.execute(stmt)
+                await session.commit()
+                await bus.ack(stream, _GROUP, msg_id)
+        except Exception:
+            logger.exception("Failed to insert audit event for %s — NOT acking, message will be redelivered", event_type)
     except asyncio.CancelledError:
         logger.info("Audit consumer for stream %s cancelled", stream)
         raise
