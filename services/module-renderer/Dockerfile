@@ -4,20 +4,20 @@ WORKDIR /app
 
 # System deps for psycopg2/asyncpg native extensions
 RUN apt-get update && apt-get install -y --no-install-recommends \
-build-essential \
-libpq-dev \
-curl \
-&& rm -rf /var/lib/apt/lists/*
+    build-essential \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
-COPY requirements.txt .
+COPY services/module-renderer/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy shared library
 COPY shared/ /app/shared/
 
 # Copy service source
-COPY . .
+COPY services/module-renderer/ /app/
 
 EXPOSE ${SERVICE_PORT:-8010}
 
