@@ -3,18 +3,12 @@ from sqlalchemy import select, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 import uuid
 
-from shared.db.session import get_db
+from shared.db.session import get_tenant_db
 from shared.middleware.tenant import get_tenant_id
-from .health import HealthResponse
 from ..models import tenant as tenant_model
 from ..models import organization as org_model
 
 from pydantic import BaseModel, Field, ConfigDict
-
-async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
-    """Get database session scoped to tenant."""
-    async for session in get_db(tenant_id):
-        yield session
 
 router = APIRouter()
 

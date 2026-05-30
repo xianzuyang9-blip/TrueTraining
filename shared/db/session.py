@@ -128,18 +128,17 @@ async def get_tenant_db(
     Convenience FastAPI dependency that combines get_tenant_id + get_db.
 
     Usage:
-        from fastapi import Depends
-        from shared.middleware.tenant import get_tenant_id
-        from shared.db.session import get_tenant_db
+    from fastapi import Depends
+    from shared.middleware.tenant import get_tenant_id
+    from shared.db.session import get_tenant_db
 
-        @router.get("/items")
-        async def list_items(
-            db: AsyncSession = Depends(get_tenant_db),
-        ):
-            ...
+    @router.get("/items")
+    async def list_items(
+        db: AsyncSession = Depends(get_tenant_db),
+    ):
+        ...
 
-    When used as a Depends(), FastAPI injects the resolved tenant_id
-    from the upstream get_tenant_id dependency automatically.
+    FastAPI resolves get_tenant_id first, then passes tenant_id here.
     """
     async for session in get_db(tenant_id):
         yield session

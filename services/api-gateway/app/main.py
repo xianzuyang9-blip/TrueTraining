@@ -31,12 +31,12 @@ SERVICES = {
     "workspace": os.getenv("WORKSPACE_SERVICE_URL", "http://workspace-service:8002"),
     "ingestion": os.getenv("INGESTION_SERVICE_URL", "http://ingestion-service:8003"),
     "analysis": os.getenv("ANALYSIS_ENGINE_URL", "http://analysis-engine:8004"),
-    "curriculum": os.getenv("CURRICULUM_ENGINE_URL", "http://curriculum-engine:8005"),
-    "pedagogy": os.getenv("PEDAGOGY_ENGINE_URL", "http://pedagogy-engine:8006"),
-    "quiz": os.getenv("QUIZ_ENGINE_URL", "http://quiz-engine:8007"),
-    "renderer": os.getenv("MODULE_RENDERER_URL", "http://module-renderer:8008"),
-    "governance": os.getenv("GOVERNANCE_SERVICE_URL", "http://governance-service:8009"),
-    "notification": os.getenv("NOTIFICATION_SERVICE_URL", "http://notification-service:8010"),
+    "governance": os.getenv("GOVERNANCE_SERVICE_URL", "http://governance-service:8005"),
+    "notification": os.getenv("NOTIFICATION_SERVICE_URL", "http://notification-service:8006"),
+    "curriculum": os.getenv("CURRICULUM_ENGINE_URL", "http://curriculum-engine:8007"),
+    "pedagogy": os.getenv("PEDAGOGY_ENGINE_URL", "http://pedagogy-engine:8008"),
+    "quiz": os.getenv("QUIZ_ENGINE_URL", "http://quiz-engine:8009"),
+    "renderer": os.getenv("MODULE_RENDERER_URL", "http://module-renderer:8010"),
 }
 
 # Trusted CORS origins — set CORS_ALLOWED_ORIGINS env var as a comma-separated list.

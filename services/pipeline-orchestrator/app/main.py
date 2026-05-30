@@ -8,10 +8,11 @@ pipeline, managing agent workflows, provenance tracking, and artifact assembly.
 from __future__ import annotations
 import logging
 import os
-from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
+from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
 
 from .routes import health_router, pipeline_router
@@ -23,23 +24,17 @@ logging.basicConfig(
 )
 logger = logging.getLogger(os.getenv("SERVICE_NAME", "pipeline-orchestrator"))
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    logger.info("%s starting up", os.getenv("SERVICE_NAME"))
-    yield
-    logger.info("%s shut down", os.getenv("SERVICE_NAME"))
-
+_raw_origins = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:8080")
+ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
 app = FastAPI(
-    title=f"True Training - {os.getenv('SERVICE_NAME', 'pipeline-orchestrator')}",
+    title=f"True Training — {os.getenv('SERVICE_NAME', 'pipeline-orchestrator')}",
     version="0.1.0",
-    lifespan=lifespan,
+    lifespan=create_lifespan("pipeline-orchestrator"),
 )
 
-# Add tenant middleware
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
 
-# Include routers
 app.include_router(health_router)
 app.include_router(pipeline_router)

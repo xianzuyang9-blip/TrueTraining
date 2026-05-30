@@ -38,17 +38,15 @@ from .models.embedding import DocumentEmbedding
 from shared.db.session import init_db, get_db
 
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-if DATABASE_URL:
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
+def _ensure_db_initialized():
+    DATABASE_URL = os.getenv("DATABASE_URL")
+    if DATABASE_URL:
+        from shared.db.session import _engine
+        if _engine is None:
+            init_db(DATABASE_URL)
 
-    if loop and loop.is_running():
-        logger.warning("init_db called inside a running event loop — skipping; set DATABASE_URL before worker start")
-    else:
-        init_db(DATABASE_URL)
+
+_ensure_db_initialized()
 
 
 celery_app = Celery(

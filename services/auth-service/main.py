@@ -49,6 +49,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(TenantMiddleware, require_tenant=False)
 
 app.include_router(health_router)
 app.include_router(auth_router, prefix="/auth", tags=["auth"])

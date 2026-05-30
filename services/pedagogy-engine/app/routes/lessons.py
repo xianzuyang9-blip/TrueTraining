@@ -10,15 +10,10 @@ from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, ConfigDict, Field
 
-from shared.db.session import get_db
+from shared.db.session import get_tenant_db
 from shared.middleware.tenant import get_tenant_id
 from ..models.lesson_set import LessonSet
 from ..models.lesson import Lesson
-
-async def get_tenant_db(tenant_id: uuid.UUID = Depends(get_tenant_id)) -> AsyncSession:
-    """Get database session scoped to tenant."""
-    async for session in get_db(tenant_id):
-        yield session
 
 router = APIRouter()
 
