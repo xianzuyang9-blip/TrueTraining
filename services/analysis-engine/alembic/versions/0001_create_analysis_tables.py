@@ -1,7 +1,7 @@
 """Create analyses and agent_turns tables
 
-Revision ID: 0001
-Revises:
+Revision ID: ae_0001
+Revises: ing_0001
 Create Date: 2026-05-21
 """
 from collections.abc import Sequence
@@ -10,10 +10,12 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0001"
-down_revision: str | None = None
+revision: str = "ae_0001"
+down_revision: str | None = "ing_0001"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+
+_ANALYSIS_TABLES = ["analyses", "agent_turns"]
 
 
 def upgrade() -> None:
@@ -45,10 +47,17 @@ def upgrade() -> None:
         sa.Column("response", sa.Text(), nullable=True),
         sa.Column("tokens_used", sa.Integer(), nullable=True),
         sa.Column("duration_ms", sa.Integer(), nullable=True),
+        sa.Column("error_message", sa.Text(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
     )
 
+    for table in _ANALYSIS_TABLES:
+        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+        op.execute(f"CREATE POLICY tenant_isolation_{table} ON {table} USING (tenant_id = current_setting('app.current_tenant', true)::uuid)")
+
 
 def downgrade() -> None:
+    for table in _ANALYSIS_TABLES:
+        op.execute(f"DROP POLICY IF EXISTS tenant_isolation_{table} ON {table}")
     op.drop_table("agent_turns")
     op.drop_table("analyses")

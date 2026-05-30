@@ -1,21 +1,37 @@
-import os
+"""
+Ingestion Service Routes - API Endpoints for document management.
+"""
+import logging
 import uuid
 from pathlib import Path
 from typing import AsyncGenerator, List, Optional
 
+import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, insert, update, delete
+from sqlalchemy import select, insert, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db.session import get_db  # fix: was missing — caused NameError at runtime
 from shared.middleware.tenant import get_tenant_id
+from shared.events.bus import get_event_bus
+from shared.events.schema import BaseEvent, EventType
 from ..celery_worker import process_document_task
 from ..models.document import Document
 from ..models.chunk import DocumentChunk
 from ..models.embedding import DocumentEmbedding
 
+logger = logging.getLogger(__name__)
+
+ALLOWED_CONTENT_TYPES = {
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/msword",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+}
 
 async def get_tenant_db(
     tenant_id: uuid.UUID = Depends(get_tenant_id),
@@ -24,12 +40,8 @@ async def get_tenant_db(
     async for session in get_db(tenant_id):
         yield session
 
-
 router = APIRouter()
 
-# ---------------------------------------------------------------------------
-# Pydantic schemas
-# ---------------------------------------------------------------------------
 class DocumentCreateResponse(BaseModel):
     id: uuid.UUID
     status: str
@@ -58,33 +70,20 @@ class ChunkOut(BaseModel):
     token_count: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID) -> str:
-    """Save uploaded file to a tenant-scoped directory and return absolute path.
-    For now we keep files on the local filesystem under ./data/<tenant>/<doc_id>.
-    TODO (Sprint 1): replace with aiofiles to avoid blocking the event loop.
-    """
+async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID, content: bytes) -> str:
+    """Save uploaded file to a tenant-scoped directory and return absolute path."""
     base_dir = Path("./data") / str(tenant_id)
     base_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = base_dir / f"{doc_id}{Path(file.filename).suffix}"
-    # Write synchronously – acceptable for small test files
-    with dest_path.open("wb") as out:
-        content = file.file.read()
-        out.write(content)
+    suffix = Path(file.filename or "upload").suffix
+    dest_path = base_dir / f"{doc_id}{suffix}"
+    async with aiofiles.open(dest_path, "wb") as out:
+        await out.write(content)
     return str(dest_path)
 
 def _dummy_embedding(dim: int = 1536) -> List[float]:
-    """Return a zero-vector of the required dimension.
-    This placeholder lets us populate the embeddings table without calling an external provider.
-    """
     return [0.0] * dim
 
 def _chunk_text(content: str, max_chars: int = 750) -> List[str]:
-    """Very naive chunker – split on double newlines and then enforce max length.
-    Real implementation would use tokenizers and overlap.
-    """
     paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
     chunks: List[str] = []
     for para in paragraphs:
@@ -96,10 +95,6 @@ def _chunk_text(content: str, max_chars: int = 750) -> List[str]:
     return chunks
 
 def _extract_text(file_path: str, content_type: str) -> str:
-    """Extract raw text from supported file types.
-    Supports PDF (pdfminer), DOCX (python-docx), and plain text.
-    Returns an empty string on failure.
-    """
     try:
         if content_type == "application/pdf":
             from pdfminer.high_level import extract_text
@@ -113,93 +108,53 @@ def _extract_text(file_path: str, content_type: str) -> str:
             return "\n".join(p.text for p in doc.paragraphs)
         else:
             return Path(file_path).read_text(errors="ignore")
-    except Exception:
+    except Exception as exc:
+        logger.error("_extract_text failed for %s (content_type=%s): %s", file_path, content_type, exc, exc_info=True)
         return ""
 
-# ---------------------------------------------------------------------------
-# Background processing task
-# ---------------------------------------------------------------------------
-async def _process_document(
-    doc_id: uuid.UUID,
-    tenant_id: uuid.UUID,
-    file_path: str,
-    content_type: str,
-) -> None:
-    """Extract text, chunk, embed and update DB rows."""
-    async for db in get_db(tenant_id):
-        try:
-            raw_text = _extract_text(file_path, content_type)
-            if not raw_text:
-                raise RuntimeError("Failed to extract text from uploaded file")
-            chunks = _chunk_text(raw_text)
-            for idx, chunk_text in enumerate(chunks):
-                chunk_stmt = insert(DocumentChunk).values(
-                    id=uuid.uuid4(),
-                    document_id=doc_id,
-                    tenant_id=tenant_id,
-                    chunk_index=idx,
-                    content=chunk_text,
-                    token_count=len(chunk_text.split()),
-                ).returning(DocumentChunk.id)
-                result = await db.execute(chunk_stmt)
-                chunk_id = result.scalar_one()
-                embed_stmt = insert(DocumentEmbedding).values(
-                    id=uuid.uuid4(),
-                    chunk_id=chunk_id,
-                    document_id=doc_id,
-                    tenant_id=tenant_id,
-                    embedding=_dummy_embedding(),
-                    model="dummy",
-                    provider="local",
-                )
-                await db.execute(embed_stmt)
-            await db.execute(
-                update(Document)
-                .where(Document.id == doc_id)
-                .values(status="processed")
-            )
-        except Exception as exc:
-            await db.execute(
-                update(Document)
-                .where(Document.id == doc_id)
-                .values(status="error", error_message=str(exc))
-            )
-        finally:
-            await db.commit()
+async def _publish_event_safely(event: BaseEvent) -> None:
+    try:
+        bus = get_event_bus()
+        await bus.publish(event)
+    except Exception as exc:
+        logger.error("Failed to publish event %s: %s", event.event_type, exc, exc_info=True)
 
-
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
 @router.post("/documents", response_model=DocumentCreateResponse, tags=["documents"])
 async def upload_document(
     file: UploadFile = File(...),
     tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> DocumentCreateResponse:
+    content_type = file.content_type or "application/octet-stream"
+    if content_type not in ALLOWED_CONTENT_TYPES:
+        raise HTTPException(status_code=415, detail=f"Unsupported content type: {content_type}")
     max_bytes = 20 * 1024 * 1024
     contents = await file.read()
     if len(contents) > max_bytes:
         raise HTTPException(status_code=413, detail="File too large")
-    file.file.seek(0)
     doc_id = uuid.uuid4()
-    storage_path = _save_upload(file, tenant_id, doc_id)
-    stmt = insert(Document).values(
+    storage_path = await _save_upload(file, tenant_id, doc_id, contents)
+    await db.execute(insert(Document).values(
         id=doc_id,
         tenant_id=tenant_id,
-        filename=file.filename,
-        content_type=file.content_type or "application/octet-stream",
+        filename=file.filename or "upload",
+        content_type=content_type,
         size_bytes=len(contents),
         storage_path=storage_path,
         status="uploaded",
-    )
-    await db.execute(stmt)
-    if hasattr(process_document_task, "delay"):
-        process_document_task.delay(str(doc_id), str(tenant_id), storage_path, file.content_type)
-    else:
-        process_document_task(str(doc_id), str(tenant_id), storage_path, file.content_type)
+    ))
     await db.commit()
-    return DocumentCreateResponse(id=doc_id, status="uploaded", filename=file.filename)
+    await _publish_event_safely(BaseEvent(
+        event_type=EventType.DOCUMENT_UPLOADED,
+        tenant_id=tenant_id,
+        producer_service="ingestion-service",
+        payload={"document_id": str(doc_id), "filename": file.filename, "content_type": content_type, "size_bytes": len(contents)},
+    ))
+    if hasattr(process_document_task, "delay"):
+        process_document_task.delay(str(doc_id), str(tenant_id), storage_path, content_type)
+    else:
+        process_document_task(str(doc_id), str(tenant_id), storage_path, content_type)
+    return DocumentCreateResponse(id=doc_id, status="uploaded", filename=file.filename or "upload")
 
 @router.get("/documents/{doc_id}", response_model=DocumentOut, tags=["documents"])
 async def get_document(
@@ -221,14 +176,12 @@ async def list_chunks(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ) -> List[ChunkOut]:
-    stmt = (
+    result = await db.execute(
         select(DocumentChunk)
         .where(DocumentChunk.document_id == doc_id)
         .order_by(DocumentChunk.chunk_index)
-        .limit(limit)
-        .offset(offset)
+        .limit(limit).offset(offset)
     )
-    result = await db.execute(stmt)
     return result.scalars().all()
 
 @router.get("/documents/{doc_id}/download", tags=["documents"])
@@ -251,12 +204,9 @@ async def search_chunks(
     db: AsyncSession = Depends(get_tenant_db),
     limit: int = Query(10, ge=1, le=100),
 ) -> List[ChunkOut]:
-    """Naive similarity search stub — in production use pgvector <-> distance."""
-    stmt = (
-        select(DocumentChunk)
-        .where(DocumentChunk.document_id == doc_id)
-        .order_by(DocumentChunk.chunk_index)
-        .limit(limit)
-    )
+    stmt = select(DocumentChunk).where(DocumentChunk.document_id == doc_id)
+    if q:
+        stmt = stmt.where(DocumentChunk.content.ilike(f"%{q}%"))
+    stmt = stmt.order_by(DocumentChunk.chunk_index).limit(limit)
     result = await db.execute(stmt)
     return result.scalars().all()

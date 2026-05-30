@@ -88,16 +88,16 @@ async def get_db(
     Postgres RLS policies activate on all queries in this session.
 
     Typical usage:
-        from fastapi import Depends
-        from shared.middleware.tenant import get_tenant_id
-        from shared.db.session import get_db
+    from fastapi import Depends
+    from shared.middleware.tenant import get_tenant_id
+    from shared.db.session import get_db
 
-        @router.get("/items")
-        async def list_items(
-            tenant_id: uuid.UUID = Depends(get_tenant_id),
-            db: AsyncSession = Depends(lambda: get_db(tenant_id)),
-        ):
-            ...
+    @router.get("/items")
+    async def list_items(
+        tenant_id: uuid.UUID = Depends(get_tenant_id),
+        db: AsyncSession = Depends(lambda: get_db(tenant_id)),
+    ):
+        ...
 
     For convenience, use the tenant_db dependency below instead.
     """
@@ -119,3 +119,27 @@ async def get_db(
         except Exception:
             await session.rollback()
             raise
+
+
+async def get_tenant_db(
+    tenant_id: uuid.UUID,
+) -> AsyncGenerator[AsyncSession, None]:
+    """
+    Convenience FastAPI dependency that combines get_tenant_id + get_db.
+
+    Usage:
+        from fastapi import Depends
+        from shared.middleware.tenant import get_tenant_id
+        from shared.db.session import get_tenant_db
+
+        @router.get("/items")
+        async def list_items(
+            db: AsyncSession = Depends(get_tenant_db),
+        ):
+            ...
+
+    When used as a Depends(), FastAPI injects the resolved tenant_id
+    from the upstream get_tenant_id dependency automatically.
+    """
+    async for session in get_db(tenant_id):
+        yield session
