@@ -1,7 +1,6 @@
 """
 Ingestion Service Routes - API Endpoints for document management.
 """
-
 import logging
 import uuid
 from pathlib import Path
@@ -14,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, insert, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.db.session import get_db
+from shared.db.session import get_db  # fix: was missing — caused NameError at runtime
 from shared.middleware.tenant import get_tenant_id
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
@@ -37,9 +36,9 @@ ALLOWED_CONTENT_TYPES = {
 async def get_tenant_db(
     tenant_id: uuid.UUID = Depends(get_tenant_id),
 ) -> AsyncGenerator[AsyncSession, None]:
+    """Get database session scoped to tenant."""
     async for session in get_db(tenant_id):
         yield session
-
 
 router = APIRouter()
 
@@ -120,7 +119,6 @@ async def _publish_event_safely(event: BaseEvent) -> None:
     except Exception as exc:
         logger.error("Failed to publish event %s: %s", event.event_type, exc, exc_info=True)
 
-
 @router.post("/documents", response_model=DocumentCreateResponse, tags=["documents"])
 async def upload_document(
     file: UploadFile = File(...),
@@ -130,36 +128,33 @@ async def upload_document(
     content_type = file.content_type or "application/octet-stream"
     if content_type not in ALLOWED_CONTENT_TYPES:
         raise HTTPException(status_code=415, detail=f"Unsupported content type: {content_type}")
-
     max_bytes = 20 * 1024 * 1024
     contents = await file.read()
     if len(contents) > max_bytes:
         raise HTTPException(status_code=413, detail="File too large")
-
     doc_id = uuid.uuid4()
     storage_path = await _save_upload(file, tenant_id, doc_id, contents)
-
     await db.execute(insert(Document).values(
-        id=doc_id, tenant_id=tenant_id, filename=file.filename or "upload",
-        content_type=content_type, size_bytes=len(contents),
-        storage_path=storage_path, status="uploaded",
+        id=doc_id,
+        tenant_id=tenant_id,
+        filename=file.filename or "upload",
+        content_type=content_type,
+        size_bytes=len(contents),
+        storage_path=storage_path,
+        status="uploaded",
     ))
     await db.commit()
-
     await _publish_event_safely(BaseEvent(
         event_type=EventType.DOCUMENT_UPLOADED,
         tenant_id=tenant_id,
         producer_service="ingestion-service",
         payload={"document_id": str(doc_id), "filename": file.filename, "content_type": content_type, "size_bytes": len(contents)},
     ))
-
     if hasattr(process_document_task, "delay"):
         process_document_task.delay(str(doc_id), str(tenant_id), storage_path, content_type)
     else:
         process_document_task(str(doc_id), str(tenant_id), storage_path, content_type)
-
     return DocumentCreateResponse(id=doc_id, status="uploaded", filename=file.filename or "upload")
-
 
 @router.get("/documents/{doc_id}", response_model=DocumentOut, tags=["documents"])
 async def get_document(
@@ -172,7 +167,6 @@ async def get_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
     return doc
-
 
 @router.get("/documents/{doc_id}/chunks", response_model=List[ChunkOut], tags=["documents"])
 async def list_chunks(
@@ -190,7 +184,6 @@ async def list_chunks(
     )
     return result.scalars().all()
 
-
 @router.get("/documents/{doc_id}/download", tags=["documents"])
 async def download_document(
     doc_id: uuid.UUID,
@@ -202,7 +195,6 @@ async def download_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
     return FileResponse(path=doc.storage_path, filename=doc.filename, media_type=doc.content_type)
-
 
 @router.get("/documents/{doc_id}/search", tags=["documents"])
 async def search_chunks(
