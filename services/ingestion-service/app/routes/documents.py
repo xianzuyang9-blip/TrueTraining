@@ -4,13 +4,13 @@ Ingestion Service Routes - API Endpoints for document management.
 import logging
 import uuid
 from pathlib import Path
-from typing import AsyncGenerator, List, Optional
+from typing import List, Optional
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, insert, update, func as sa_func
+from sqlalchemy import select, insert, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db.session import get_tenant_db
@@ -21,6 +21,7 @@ from ..celery_worker import process_document_task
 from ..models.document import Document
 from ..models.chunk import DocumentChunk
 from ..models.embedding import DocumentEmbedding
+from ..processors.document_processor import ChunkResult
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,6 @@ class ChunkOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID, content: bytes) -> str:
-    """Save uploaded file to a tenant-scoped directory and return absolute path."""
     base_dir = Path("./data") / str(tenant_id)
     base_dir.mkdir(parents=True, exist_ok=True)
     suffix = Path(file.filename or "upload").suffix
@@ -72,38 +72,6 @@ async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID
     async with aiofiles.open(dest_path, "wb") as out:
         await out.write(content)
     return str(dest_path)
-
-def _dummy_embedding(dim: int = 1536) -> List[float]:
-    return [0.0] * dim
-
-def _chunk_text(content: str, max_chars: int = 750) -> List[str]:
-    paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
-    chunks: List[str] = []
-    for para in paragraphs:
-        if len(para) <= max_chars:
-            chunks.append(para)
-        else:
-            for i in range(0, len(para), max_chars):
-                chunks.append(para[i : i + max_chars])
-    return chunks
-
-def _extract_text(file_path: str, content_type: str) -> str:
-    try:
-        if content_type == "application/pdf":
-            from pdfminer.high_level import extract_text
-            return extract_text(file_path)
-        elif content_type in {
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/msword",
-        }:
-            import docx
-            doc = docx.Document(file_path)
-            return "\n".join(p.text for p in doc.paragraphs)
-        else:
-            return Path(file_path).read_text(errors="ignore")
-    except Exception as exc:
-        logger.error("_extract_text failed for %s (content_type=%s): %s", file_path, content_type, exc, exc_info=True)
-        return ""
 
 async def _publish_event_safely(event: BaseEvent) -> None:
     try:

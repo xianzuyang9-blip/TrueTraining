@@ -2,6 +2,7 @@ from __future__ import annotations
 import logging, os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.routes.health import router as health_router
 from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
 
@@ -15,3 +16,4 @@ ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.st
 app = FastAPI(title=f"True Training — {os.getenv('SERVICE_NAME','service')}", version="0.1.0", lifespan=create_lifespan("notification-service"))
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
+app.include_router(health_router)

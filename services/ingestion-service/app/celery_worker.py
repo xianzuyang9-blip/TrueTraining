@@ -1,67 +1,62 @@
-"""Celery worker for the ingestion service.
-
-This worker processes uploaded documents: extracts raw text, chunks it, creates
-dummy embeddings (or real embeddings later), and updates the document status.
-
-The worker is started separately from the FastAPI app, e.g.:
-celery -A services.ingestion-service.app.celery_worker.celery_app worker --loglevel=info
-"""
-
-from __future__ import annotations
-
 import asyncio
-import logging
 import os
 import uuid
-from typing import Any
+from datetime import datetime, timezone
+from typing import Optional
+
+from celery import Celery
+from celery.exceptions import SoftTimeLimitExceeded
+import logging
+
+from shared.db.session import get_db
+from shared.events.bus import publish_event
+from app.processors.document_processor import DocumentProcessor
+from app.db.helpers import (
+    update_document_status,
+    save_document_chunks,
+    save_document_embeddings,
+)
 
 logger = logging.getLogger(__name__)
 
-try:
-    from celery import Celery
-    _celery_available = True
-except ImportError:
-    _celery_available = False
-    class Celery:
-        def __init__(self, *args, **kwargs):
-            self.conf = {}
-        def task(self, *args, **kwargs):
-            def decorator(func):
-                return func
-            return decorator
-
-from sqlalchemy import insert, update
-
-from .models.document import Document
-from .models.chunk import DocumentChunk
-from .models.embedding import DocumentEmbedding
-from shared.db.session import init_db, get_db
-
-
-def _ensure_db_initialized():
-    DATABASE_URL = os.getenv("DATABASE_URL")
-    if DATABASE_URL:
-        from shared.db.session import _engine
-        if _engine is None:
-            init_db(DATABASE_URL)
-
-
-_ensure_db_initialized()
-
-
 celery_app = Celery(
-    "ingestion_worker",
-    broker=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
-    backend=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+    "ingestion-worker",
+    broker=os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0"),
+    backend=os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/1"),
 )
 
-celery_app.conf.update(
-    task_serializer="json",
-    result_serializer="json",
-    accept_content=["json"],
-    timezone="UTC",
-    enable_utc=True,
+_processor = DocumentProcessor()
+
+
+@celery_app.task(
+    name="ingestion.process_document",
+    autoretry_for=(Exception, SoftTimeLimitExceeded),
+    retry_kwargs={"max_retries": 3, "countdown": 60},
+    retry_backoff=True,
+    acks_late=True,
 )
+def process_document_task(
+    doc_id: str,
+    tenant_id: str,
+    file_path: str,
+    content_type: str,
+    request_id: Optional[str] = None,
+):
+    doc_uuid = uuid.UUID(doc_id)
+    tenant_uuid = uuid.UUID(tenant_id)
+
+    logger.info(f"Starting processing for document {doc_id} (tenant: {tenant_id})")
+
+    try:
+        asyncio.run(_process_document_in_db(
+            doc_uuid=doc_uuid,
+            tenant_uuid=tenant_uuid,
+            file_path=file_path,
+            content_type=content_type,
+            request_id=request_id,
+        ))
+    except Exception as e:
+        logger.error(f"Task failed for document {doc_id}", exc_info=True)
 
 
 async def _process_document_in_db(
@@ -69,72 +64,62 @@ async def _process_document_in_db(
     tenant_uuid: uuid.UUID,
     file_path: str,
     content_type: str,
-) -> None:
-    """Shared async processing logic used by both Celery task and inline path."""
-    from .routes.documents import _extract_text, _chunk_text, _dummy_embedding, _publish_event_safely
-    from shared.events.schema import BaseEvent, EventType
-
+    request_id: Optional[str] = None,
+):
     async for db in get_db(tenant_uuid):
         try:
-            raw_text = _extract_text(file_path, content_type)
-            if not raw_text:
-                raise RuntimeError("Failed to extract text from uploaded file")
-            chunks = _chunk_text(raw_text)
-            chunk_count = 0
-            for idx, chunk_text in enumerate(chunks):
-                chunk_stmt = insert(DocumentChunk).values(
-                    id=uuid.uuid4(), document_id=doc_uuid, tenant_id=tenant_uuid,
-                    chunk_index=idx, content=chunk_text, token_count=len(chunk_text.split()),
-                ).returning(DocumentChunk.id)
-                result = await db.execute(chunk_stmt)
-                chunk_id = result.scalar_one()
-                await db.execute(insert(DocumentEmbedding).values(
-                    id=uuid.uuid4(), chunk_id=chunk_id, document_id=doc_uuid,
-                    tenant_id=tenant_uuid, embedding=_dummy_embedding(), model="dummy", provider="local",
-                ))
-                chunk_count += 1
-            await db.execute(
-                update(Document).where(Document.id == doc_uuid).values(status="processed")
+            await update_document_status(db, doc_uuid, "processing")
+
+            processed = await _processor.process(file_path, content_type)
+
+            chunk_dicts = [
+                {
+                    "content": c.content,
+                    "token_count": c.token_count,
+                    "metadata": c.metadata.model_dump(),
+                }
+                for c in processed.chunks
+            ]
+
+            async with db.begin():
+                chunk_ids = await save_document_chunks(
+                    db, doc_uuid, tenant_uuid, chunk_dicts,
+                )
+                await save_document_embeddings(
+                    db,
+                    doc_uuid=doc_uuid,
+                    tenant_uuid=tenant_uuid,
+                    chunk_ids=chunk_ids,
+                    embeddings=processed.embeddings,
+                )
+
+            await update_document_status(db, doc_uuid, "processed", metadata={
+                "chunk_count": len(processed.chunks),
+                "total_chars": processed.total_chars,
+                "processed_at": datetime.now(timezone.utc).isoformat(),
+            })
+
+            await publish_event(
+                "DOCUMENT_PROCESSED",
+                {
+                    "document_id": str(doc_uuid),
+                    "tenant_id": str(tenant_uuid),
+                    "chunk_count": len(processed.chunks),
+                    "request_id": request_id,
+                }
             )
-            await db.commit()
 
-            await _publish_event_safely(BaseEvent(
-                event_type=EventType.DOCUMENT_EMBEDDED,
-                tenant_id=tenant_uuid,
-                producer_service="ingestion-service",
-                payload={"document_id": str(doc_uuid), "chunk_count": chunk_count, "model": "dummy", "provider": "local"},
-            ))
-        except Exception as exc:
-            logger.error("Document processing failed for %s: %s", doc_uuid, exc, exc_info=True)
-            await db.execute(
-                update(Document).where(Document.id == doc_uuid).values(status="error", error_message=str(exc))
+        except Exception as e:
+            await update_document_status(
+                db, doc_uuid, "error", error_message=str(e)
             )
-            await db.commit()
-
-            try:
-                from .routes.documents import _publish_event_safely
-                from shared.events.schema import BaseEvent, EventType
-                await _publish_event_safely(BaseEvent(
-                    event_type=EventType.DOCUMENT_FAILED,
-                    tenant_id=tenant_uuid,
-                    producer_service="ingestion-service",
-                    payload={"document_id": str(doc_uuid), "error": str(exc)},
-                ))
-            except Exception:
-                logger.error("Failed to publish DOCUMENT_FAILED event", exc_info=True)
-
-
-@celery_app.task(name="ingestion.process_document")
-def process_document_task(
-    doc_id: str,
-    tenant_id: str,
-    file_path: str,
-    content_type: str,
-) -> Any:
-    """Celery wrapper that runs the async processing logic."""
-    doc_uuid = uuid.UUID(doc_id)
-    tenant_uuid = uuid.UUID(tenant_id)
-    asyncio.run(_process_document_in_db(doc_uuid, tenant_uuid, file_path, content_type))
-
-
-__all__ = ["celery_app", "process_document_task"]
+            await publish_event(
+                "DOCUMENT_PROCESSING_FAILED",
+                {
+                    "document_id": str(doc_uuid),
+                    "tenant_id": str(tenant_uuid),
+                    "error": str(e),
+                    "request_id": request_id,
+                }
+            )
+            raise
