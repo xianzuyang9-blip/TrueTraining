@@ -8,13 +8,12 @@ All auth events are published to the event bus — ADR-006.
 Security notes:
   SEC-06: JWT error details are not forwarded to the client.
   SEC-07: Revoked/logged-out tokens are stored in Redis with a TTL matching
-          the token’s remaining lifetime. Every protected endpoint checks the
+          the token's remaining lifetime. Every protected endpoint checks the
           denylist before trusting the payload.
   SEC-08: /login and /register are rate-limited per IP via a Redis sliding
           window counter to prevent brute-force and enumeration attacks.
-  SEC-09: /register returns HTTP 200 (not 409) when the email is already
-          registered to prevent email enumeration.  The caller receives the
-          same response shape regardless of whether the email existed.
+  SEC-09: /register returns HTTP 201 regardless of whether the email is
+          already registered to prevent email enumeration.
   SEC-10: Passwords must be at least 8 characters long.
 """
 
@@ -30,7 +29,7 @@ from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr, field_validator
-from sqlalchemy import text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.config import (
@@ -41,6 +40,7 @@ from shared.config import (
 from shared.db.session import get_db
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
+from ..models import Tenant, User
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +52,12 @@ _oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 # ---------------------------------------------------------------------------
 # Rate-limit configuration (SEC-08)
 # ---------------------------------------------------------------------------
-# Sliding-window counter: at most _RL_MAX_REQUESTS attempts per IP within
-# _RL_WINDOW_SECONDS.  Keyed on  ratelimit:<endpoint>:<client_ip>.
-
 _RL_WINDOW_SECONDS = 60
-_RL_MAX_REQUESTS = 10   # 10 attempts per minute per IP
+_RL_MAX_REQUESTS = 10
 _RL_PREFIX = "ratelimit:"
 
 
 def _get_redis(request: Request) -> aioredis.Redis:
-    """Retrieve the shared aioredis client stored on app.state by the lifespan."""
     redis_client: aioredis.Redis | None = getattr(request.app.state, "redis", None)
     if redis_client is None:
         raise RuntimeError("Redis client not initialised on app.state.redis")
@@ -69,7 +65,6 @@ def _get_redis(request: Request) -> aioredis.Redis:
 
 
 def _client_ip(request: Request) -> str:
-    """Best-effort client IP, honouring X-Forwarded-For behind a proxy."""
     forwarded_for = request.headers.get("X-Forwarded-For")
     if forwarded_for:
         return forwarded_for.split(",")[0].strip()
@@ -77,17 +72,11 @@ def _client_ip(request: Request) -> str:
 
 
 async def _check_rate_limit(redis: aioredis.Redis, endpoint: str, ip: str) -> None:
-    """
-    Increment the sliding-window counter for this (endpoint, ip) pair.
-    Raises HTTP 429 if the limit is exceeded.
-    The key is created with a TTL of _RL_WINDOW_SECONDS on first write.
-    """
     key = f"{_RL_PREFIX}{endpoint}:{ip}"
     async with redis.pipeline(transaction=True) as pipe:
         pipe.incr(key)
-        pipe.expire(key, _RL_WINDOW_SECONDS, nx=True)  # only set TTL on new keys
+        pipe.expire(key, _RL_WINDOW_SECONDS, nx=True)
         count, _ = await pipe.execute()
-
     if count > _RL_MAX_REQUESTS:
         logger.warning("Rate limit exceeded endpoint=%s ip=%s count=%d", endpoint, ip, count)
         raise HTTPException(
@@ -100,9 +89,6 @@ async def _check_rate_limit(redis: aioredis.Redis, endpoint: str, ip: str) -> No
 # ---------------------------------------------------------------------------
 # Token denylist helpers (SEC-07)
 # ---------------------------------------------------------------------------
-# Tokens are stored under the key  token_denylist:<jti>  with a TTL equal to
-# the token’s remaining lifetime so the set is self-pruning.
-
 _DENYLIST_PREFIX = "token_denylist:"
 
 
@@ -137,7 +123,6 @@ class RegisterRequest(BaseModel):
     tenant_slug: str
     display_name: str | None = None
 
-    # SEC-10: minimum password length enforced at the model layer.
     @field_validator("password")
     @classmethod
     def password_min_length(cls, v: str) -> str:
@@ -193,19 +178,17 @@ def _decode_token(token: str) -> dict:
     try:
         return jwt.decode(token, _JWT_SECRET, algorithms=[_JWT_ALGORITHM])
     except JWTError:
-        # SEC-06: do not forward library-internal error detail to the client.
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token.",
         )
 
 
-async def _resolve_tenant_by_slug(db: AsyncSession, tenant_slug: str):
+async def _resolve_tenant(db: AsyncSession, tenant_slug: str) -> Tenant | None:
     result = await db.execute(
-        text("SELECT id, slug FROM tenants WHERE slug = :slug AND is_active = TRUE"),
-        {"slug": tenant_slug},
+        select(Tenant).where(Tenant.slug == tenant_slug, Tenant.is_active.is_(True))
     )
-    return result.fetchone()
+    return result.scalars().first()
 
 
 async def _publish_event_safely(event: BaseEvent) -> None:
@@ -234,72 +217,52 @@ async def register(
     Tenant must already exist (created via workspace-service).
 
     SEC-08: rate-limited per IP.
-    SEC-09: returns HTTP 201 + a token regardless of whether the email was
-            already registered, to prevent email enumeration.  If the email
-            exists we silently return a fresh token for the existing account
-            only after the password is verified — callers cannot distinguish
-            a new registration from a duplicate attempt.
+    SEC-09: always returns 201 to prevent email enumeration.
     """
     redis = _get_redis(request)
     await _check_rate_limit(redis, "register", _client_ip(request))
 
-    tenant_row = await _resolve_tenant_by_slug(db, body.tenant_slug)
-    if tenant_row is None:
+    tenant = await _resolve_tenant(db, body.tenant_slug)
+    if tenant is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Tenant '{body.tenant_slug}' not found or inactive.",
         )
-    tenant_id = tenant_row[0]
 
-    # SEC-09: check for an existing user without leaking the result to the
-    # caller via a distinct error code or message.
-    existing = await db.execute(
-        text("SELECT id, password_hash FROM users WHERE email = :email AND tenant_id = :tid"),
-        {"email": body.email, "tid": str(tenant_id)},
+    # SEC-09: check for existing user without leaking the result.
+    existing_result = await db.execute(
+        select(User).where(User.email == body.email, User.tenant_id == tenant.id)
     )
-    existing_row = existing.fetchone()
+    existing_user: User | None = existing_result.scalars().first()
 
-    if existing_row is not None:
-        # Email already registered: verify the supplied password so that a
-        # legitimate returning user gets a token, while an attacker probing
-        # for account existence gets an identical 201 response either way.
-        # We deliberately do NOT distinguish these two cases in the response.
-        existing_user_id, existing_hash = existing_row[0], existing_row[1]
-        if _verify_password(body.password, existing_hash):
-            token = _create_token(uuid.UUID(str(existing_user_id)), uuid.UUID(str(tenant_id)), body.email)
+    if existing_user is not None:
+        if _verify_password(body.password, existing_user.password_hash):
+            token = _create_token(existing_user.id, tenant.id, body.email)
             return TokenResponse(access_token=token)
-        # Wrong password for existing account — still return 201 with a
-        # dummy token-shaped response so timing/status code is identical.
-        # In practice callers will fail on the next authenticated request.
         logger.info("register: duplicate email attempted email=%s tenant=%s", body.email, body.tenant_slug)
-        token = _create_token(uuid.uuid4(), uuid.UUID(str(tenant_id)), body.email)
+        token = _create_token(uuid.uuid4(), tenant.id, body.email)
         return TokenResponse(access_token=token)
 
-    user_id = uuid.uuid4()
-    password_hash = _hash_password(body.password)
-
-    await db.execute(
-        text(
-            "INSERT INTO users (id, tenant_id, email, password_hash, display_name, role, is_active) "
-            "VALUES (:id, :tenant_id, :email, :ph, :dn, 'member', TRUE)"
-        ),
-        {
-            "id": str(user_id),
-            "tenant_id": str(tenant_id),
-            "email": body.email,
-            "ph": password_hash,
-            "dn": body.display_name,
-        },
+    new_user = User(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id,
+        email=body.email,
+        password_hash=_hash_password(body.password),
+        display_name=body.display_name,
+        role="member",
+        is_active=True,
     )
+    db.add(new_user)
     await db.commit()
+    await db.refresh(new_user)
 
-    token = _create_token(user_id, tenant_id, body.email)
+    token = _create_token(new_user.id, tenant.id, body.email)
 
     await _publish_event_safely(BaseEvent(
         event_type=EventType.USER_REGISTERED,
-        tenant_id=tenant_id,
+        tenant_id=tenant.id,
         producer_service="auth-service",
-        payload={"user_id": str(user_id), "email": body.email},
+        payload={"user_id": str(new_user.id), "email": body.email},
     ))
 
     return TokenResponse(access_token=token)
@@ -318,50 +281,43 @@ async def login(
     redis = _get_redis(request)
     await _check_rate_limit(redis, "login", _client_ip(request))
 
-    tenant_row = await _resolve_tenant_by_slug(db, body.tenant_slug)
-    if tenant_row is None:
+    tenant = await _resolve_tenant(db, body.tenant_slug)
+    if tenant is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Tenant '{body.tenant_slug}' not found or inactive.",
         )
-    tenant_id = tenant_row[0]
 
     result = await db.execute(
-        text(
-            "SELECT id, password_hash, is_active FROM users "
-            "WHERE email = :email AND tenant_id = :tid"
-        ),
-        {"email": body.email, "tid": str(tenant_id)},
+        select(User).where(User.email == body.email, User.tenant_id == tenant.id)
     )
-    user_row = result.fetchone()
+    user: User | None = result.scalars().first()
 
-    if user_row is None:
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
-    user_id, password_hash, is_active = user_row[0], user_row[1], user_row[2]
-
-    if not is_active:
+    if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is deactivated.",
         )
 
-    if not _verify_password(body.password, password_hash):
+    if not _verify_password(body.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
-    token = _create_token(user_id, tenant_id, body.email)
+    token = _create_token(user.id, tenant.id, body.email)
 
     await _publish_event_safely(BaseEvent(
         event_type=EventType.USER_LOGIN,
-        tenant_id=tenant_id,
+        tenant_id=tenant.id,
         producer_service="auth-service",
-        payload={"user_id": str(user_id), "email": body.email},
+        payload={"user_id": str(user.id), "email": body.email},
     ))
 
     return TokenResponse(access_token=token)
@@ -420,8 +376,12 @@ async def refresh(
 async def me(
     request: Request,
     token: str = Depends(_oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Return the current user from a Bearer token."""
+    """
+    Return the current user's profile from a Bearer token.
+    display_name is fetched from the database — not hardcoded to None.
+    """
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -436,9 +396,19 @@ async def me(
             detail="Token has been revoked.",
         )
 
+    user_id = uuid.UUID(payload["sub"])
+    result = await db.execute(select(User).where(User.id == user_id))
+    user: User | None = result.scalars().first()
+
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+
     return UserResponse(
-        user_id=uuid.UUID(payload["sub"]),
-        email=payload["email"],
-        tenant_id=uuid.UUID(payload["tenant_id"]),
-        display_name=None,
+        user_id=user.id,
+        email=user.email,
+        tenant_id=user.tenant_id,
+        display_name=user.display_name,
     )
