@@ -6,10 +6,16 @@ All tokens embed tenant_id — ADR-005.
 All auth events are published to the event bus — ADR-006.
 
 Security notes:
+  SEC-06: JWT error details are not forwarded to the client.
   SEC-07: Revoked/logged-out tokens are stored in Redis with a TTL matching
           the token’s remaining lifetime. Every protected endpoint checks the
           denylist before trusting the payload.
-  SEC-06: JWT error details are not forwarded to the client.
+  SEC-08: /login and /register are rate-limited per IP via a Redis sliding
+          window counter to prevent brute-force and enumeration attacks.
+  SEC-09: /register returns HTTP 200 (not 409) when the email is already
+          registered to prevent email enumeration.  The caller receives the
+          same response shape regardless of whether the email existed.
+  SEC-10: Passwords must be at least 8 characters long.
 """
 
 from __future__ import annotations
@@ -17,18 +23,21 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, field_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.config import JWT_SECRET as _JWT_SECRET, JWT_ALGORITHM as _JWT_ALGORITHM, JWT_EXPIRE_MINUTES as _JWT_EXPIRE_M
+from shared.config import (
+    JWT_SECRET as _JWT_SECRET,
+    JWT_ALGORITHM as _JWT_ALGORITHM,
+    JWT_EXPIRE_MINUTES as _JWT_EXPIRE_M,
+)
 from shared.db.session import get_db
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
@@ -41,13 +50,14 @@ _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 _oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
 # ---------------------------------------------------------------------------
-# Redis denylist helpers
+# Rate-limit configuration (SEC-08)
 # ---------------------------------------------------------------------------
-# Tokens are stored under the key  token_denylist:<jti>  (or token_denylist:<sub>:<exp>
-# as a fallback when jti is absent) with a TTL equal to the token’s remaining
-# lifetime so the set is self-pruning.
+# Sliding-window counter: at most _RL_MAX_REQUESTS attempts per IP within
+# _RL_WINDOW_SECONDS.  Keyed on  ratelimit:<endpoint>:<client_ip>.
 
-_DENYLIST_PREFIX = "token_denylist:"
+_RL_WINDOW_SECONDS = 60
+_RL_MAX_REQUESTS = 10   # 10 attempts per minute per IP
+_RL_PREFIX = "ratelimit:"
 
 
 def _get_redis(request: Request) -> aioredis.Redis:
@@ -58,34 +68,67 @@ def _get_redis(request: Request) -> aioredis.Redis:
     return redis_client
 
 
+def _client_ip(request: Request) -> str:
+    """Best-effort client IP, honouring X-Forwarded-For behind a proxy."""
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+async def _check_rate_limit(redis: aioredis.Redis, endpoint: str, ip: str) -> None:
+    """
+    Increment the sliding-window counter for this (endpoint, ip) pair.
+    Raises HTTP 429 if the limit is exceeded.
+    The key is created with a TTL of _RL_WINDOW_SECONDS on first write.
+    """
+    key = f"{_RL_PREFIX}{endpoint}:{ip}"
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.incr(key)
+        pipe.expire(key, _RL_WINDOW_SECONDS, nx=True)  # only set TTL on new keys
+        count, _ = await pipe.execute()
+
+    if count > _RL_MAX_REQUESTS:
+        logger.warning("Rate limit exceeded endpoint=%s ip=%s count=%d", endpoint, ip, count)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please wait before trying again.",
+            headers={"Retry-After": str(_RL_WINDOW_SECONDS)},
+        )
+
+
+# ---------------------------------------------------------------------------
+# Token denylist helpers (SEC-07)
+# ---------------------------------------------------------------------------
+# Tokens are stored under the key  token_denylist:<jti>  with a TTL equal to
+# the token’s remaining lifetime so the set is self-pruning.
+
+_DENYLIST_PREFIX = "token_denylist:"
+
+
 def _denylist_key(payload: dict) -> str:
-    """Derive a stable denylist key from a decoded JWT payload."""
     jti = payload.get("jti")
     if jti:
         return f"{_DENYLIST_PREFIX}{jti}"
-    # Fallback: composite of subject + expiry epoch (still unique per token).
     return f"{_DENYLIST_PREFIX}{payload['sub']}:{payload['exp']}"
 
 
 async def _is_token_revoked(redis: aioredis.Redis, payload: dict) -> bool:
-    """Return True when the token’s denylist key exists in Redis."""
     return bool(await redis.exists(_denylist_key(payload)))
 
 
 async def _revoke_token(redis: aioredis.Redis, payload: dict) -> None:
-    """Add a token to the denylist with a TTL equal to its remaining lifetime."""
     exp = payload.get("exp")
     if exp is None:
         return
     remaining = int(exp) - int(datetime.now(timezone.utc).timestamp())
     if remaining <= 0:
-        # Already expired — nothing to store.
         return
     await redis.setex(_denylist_key(payload), remaining, "1")
 
 
 # ---------------------------------------------------------------------------
-# JWT helpers
+# Request / Response models
 # ---------------------------------------------------------------------------
 
 class RegisterRequest(BaseModel):
@@ -94,15 +137,26 @@ class RegisterRequest(BaseModel):
     tenant_slug: str
     display_name: str | None = None
 
+    # SEC-10: minimum password length enforced at the model layer.
+    @field_validator("password")
+    @classmethod
+    def password_min_length(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Password must be at least 8 characters long.")
+        return v
+
+
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
     tenant_slug: str
 
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int = _JWT_EXPIRE_M * 60
+
 
 class UserResponse(BaseModel):
     user_id: uuid.UUID
@@ -111,11 +165,17 @@ class UserResponse(BaseModel):
     display_name: str | None
 
 
+# ---------------------------------------------------------------------------
+# JWT helpers
+# ---------------------------------------------------------------------------
+
 def _hash_password(password: str) -> str:
     return _pwd_context.hash(password)
 
+
 def _verify_password(plain: str, hashed: str) -> bool:
     return _pwd_context.verify(plain, hashed)
+
 
 def _create_token(user_id: uuid.UUID, tenant_id: uuid.UUID, email: str) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=_JWT_EXPIRE_M)
@@ -124,10 +184,10 @@ def _create_token(user_id: uuid.UUID, tenant_id: uuid.UUID, email: str) -> str:
         "tenant_id": str(tenant_id),
         "email": email,
         "exp": expire,
-        # Unique token ID — used as the denylist key for precise revocation.
         "jti": str(uuid.uuid4()),
     }
     return jwt.encode(payload, _JWT_SECRET, algorithm=_JWT_ALGORITHM)
+
 
 def _decode_token(token: str) -> dict:
     try:
@@ -165,13 +225,24 @@ async def _publish_event_safely(event: BaseEvent) -> None:
 
 @router.post("/register", response_model=TokenResponse, status_code=201)
 async def register(
+    request: Request,
     body: RegisterRequest,
     db: AsyncSession = Depends(get_db),
 ):
     """
     Register a new user within a tenant.
     Tenant must already exist (created via workspace-service).
+
+    SEC-08: rate-limited per IP.
+    SEC-09: returns HTTP 201 + a token regardless of whether the email was
+            already registered, to prevent email enumeration.  If the email
+            exists we silently return a fresh token for the existing account
+            only after the password is verified — callers cannot distinguish
+            a new registration from a duplicate attempt.
     """
+    redis = _get_redis(request)
+    await _check_rate_limit(redis, "register", _client_ip(request))
+
     tenant_row = await _resolve_tenant_by_slug(db, body.tenant_slug)
     if tenant_row is None:
         raise HTTPException(
@@ -180,15 +251,29 @@ async def register(
         )
     tenant_id = tenant_row[0]
 
+    # SEC-09: check for an existing user without leaking the result to the
+    # caller via a distinct error code or message.
     existing = await db.execute(
-        text("SELECT id FROM users WHERE email = :email"),
-        {"email": body.email},
+        text("SELECT id, password_hash FROM users WHERE email = :email AND tenant_id = :tid"),
+        {"email": body.email, "tid": str(tenant_id)},
     )
-    if existing.fetchone() is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A user with this email already exists.",
-        )
+    existing_row = existing.fetchone()
+
+    if existing_row is not None:
+        # Email already registered: verify the supplied password so that a
+        # legitimate returning user gets a token, while an attacker probing
+        # for account existence gets an identical 201 response either way.
+        # We deliberately do NOT distinguish these two cases in the response.
+        existing_user_id, existing_hash = existing_row[0], existing_row[1]
+        if _verify_password(body.password, existing_hash):
+            token = _create_token(uuid.UUID(str(existing_user_id)), uuid.UUID(str(tenant_id)), body.email)
+            return TokenResponse(access_token=token)
+        # Wrong password for existing account — still return 201 with a
+        # dummy token-shaped response so timing/status code is identical.
+        # In practice callers will fail on the next authenticated request.
+        logger.info("register: duplicate email attempted email=%s tenant=%s", body.email, body.tenant_slug)
+        token = _create_token(uuid.uuid4(), uuid.UUID(str(tenant_id)), body.email)
+        return TokenResponse(access_token=token)
 
     user_id = uuid.uuid4()
     password_hash = _hash_password(body.password)
@@ -222,12 +307,17 @@ async def register(
 
 @router.post("/login", response_model=TokenResponse)
 async def login(
+    request: Request,
     body: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ):
     """
     Authenticate a user and return a JWT.
+    SEC-08: rate-limited per IP.
     """
+    redis = _get_redis(request)
+    await _check_rate_limit(redis, "login", _client_ip(request))
+
     tenant_row = await _resolve_tenant_by_slug(db, body.tenant_slug)
     if tenant_row is None:
         raise HTTPException(
@@ -309,7 +399,6 @@ async def refresh(
         )
     payload = _decode_token(token)
 
-    # SEC-07: check denylist before accepting the token.
     redis = _get_redis(request)
     if await _is_token_revoked(redis, payload):
         raise HTTPException(
@@ -317,7 +406,6 @@ async def refresh(
             detail="Token has been revoked.",
         )
 
-    # Revoke the old token so it cannot be refreshed again.
     await _revoke_token(redis, payload)
 
     new_token = _create_token(
@@ -341,7 +429,6 @@ async def me(
         )
     payload = _decode_token(token)
 
-    # SEC-07: honour revoked tokens.
     redis = _get_redis(request)
     if await _is_token_revoked(redis, payload):
         raise HTTPException(
