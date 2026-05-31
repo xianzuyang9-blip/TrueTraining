@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI):
         max_delay=30.0,
         circuit_breaker_threshold=5,
         circuit_breaker_timeout=60.0,
+        default_timeout=120.0,
     )
     yield
     if _http_client:
