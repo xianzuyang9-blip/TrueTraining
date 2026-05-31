@@ -1,5 +1,7 @@
 """
 Concept Mapper Agent: Extracts key concepts and relationships from document content.
+
+Uses the AI provider abstraction layer (ADR-010) for inference.
 """
 
 import json

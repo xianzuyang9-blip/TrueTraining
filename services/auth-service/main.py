@@ -24,6 +24,7 @@ from app.routes.auth import router as auth_router
 from app.routes.health import router as health_router
 from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
+from shared.middleware.correlation import CorrelationIdMiddleware
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -50,6 +51,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(TenantMiddleware, require_tenant=False)
+app.add_middleware(CorrelationIdMiddleware)
 
 app.include_router(health_router)
 app.include_router(auth_router, prefix="/auth", tags=["auth"])

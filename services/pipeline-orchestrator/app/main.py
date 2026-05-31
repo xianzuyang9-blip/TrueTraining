@@ -14,9 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
+from shared.middleware.correlation import CorrelationIdMiddleware
 
 from .routes import health_router, pipeline_router
-from .provenance import ProvenanceTracker
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -32,9 +32,9 @@ app = FastAPI(
     version="0.1.0",
     lifespan=create_lifespan("pipeline-orchestrator"),
 )
-
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 
 app.include_router(health_router)
 app.include_router(pipeline_router)

@@ -16,6 +16,7 @@ from .routes.health import router as health_router
 from .routes.lessons import router as lessons_router
 from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
+from shared.middleware.correlation import CorrelationIdMiddleware
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -33,5 +34,6 @@ app = FastAPI(
 )
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(TenantMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 app.include_router(health_router)
 app.include_router(lessons_router)

@@ -26,8 +26,8 @@ class LessonSet(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True,
     )
-    curriculum_module_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("curriculum_modules.id", ondelete="CASCADE"), nullable=False, index=True,
+    curriculum_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("curricula.id", ondelete="CASCADE"), nullable=False, index=True,
     )
     status: Mapped[str] = mapped_column(
         String(32), default="queued", nullable=False, index=True,

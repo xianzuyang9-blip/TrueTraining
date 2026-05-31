@@ -1,10 +1,9 @@
-version: "3.9"
-
 # =============================================================
 # True Training — Local Development Compose
 # Usage: make up
 # All services share the tt-network and resolve each other by
 # service name (e.g. http://auth-service:8001).
+# Build context is the workspace root so shared/ is available.
 # =============================================================
 
 x-service-defaults: &service-defaults
@@ -53,14 +52,28 @@ services:
       timeout: 3s
       retries: 10
 
+  ollama:
+    image: ollama/ollama:latest
+    <<: *service-defaults
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/version || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
   # -----------------------------------------------------------
   # PLATFORM SERVICES
   # -----------------------------------------------------------
 
   api-gateway:
     build:
-      context: ./services/api-gateway
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
     <<: *service-defaults
     ports:
       - "8000:8000"
@@ -77,14 +90,17 @@ services:
       MODULE_RENDERER_URL: http://module-renderer:8010
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
       NOTIFICATION_SERVICE_URL: http://notification-service:8006
+      PIPELINE_ORCHESTRATOR_URL: http://pipeline-orchestrator:8011
+      LEARNER_PORTAL_URL: http://learner-portal:8013
+      PRESENCE_SERVICE_URL: http://presence-service:8012
     depends_on:
       auth-service:
         condition: service_healthy
 
   auth-service:
     build:
-      context: ./services/auth-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/auth-service/Dockerfile
     <<: *service-defaults
     ports:
       - "8001:8001"
@@ -92,7 +108,7 @@ services:
       SERVICE_NAME: auth-service
       SERVICE_PORT: 8001
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
       JWT_ALGORITHM: HS256
       JWT_EXPIRE_MINUTES: 60
 depends_on:
@@ -111,8 +127,8 @@ depends_on:
 
   workspace-service:
     build:
-      context: ./services/workspace-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/workspace-service/Dockerfile
     <<: *service-defaults
     ports:
       - "8002:8002"
@@ -136,8 +152,8 @@ depends_on:
 
   ingestion-service:
     build:
-      context: ./services/ingestion-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/ingestion-service/Dockerfile
     <<: *service-defaults
     ports:
       - "8003:8003"
@@ -148,14 +164,17 @@ depends_on:
       REDIS_URL: redis://redis:6379
       AUTH_SERVICE_URL: http://auth-service:8001
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-openai}
-      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-text-embedding-3-small}
+      OLLAMA_BASE_URL: http://ollama:11434
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      AI_MODEL: ${AI_MODEL:-llama3.2}
+      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-ollama}
+      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-nomic-embed-text}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      ollama:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8003/health || exit 1"]
@@ -164,10 +183,33 @@ depends_on:
       retries: 5
       start_period: 15s
 
+  ingestion-worker:
+    build:
+      context: .
+      dockerfile: services/ingestion-service/Dockerfile
+    <<: *service-defaults
+    environment:
+      SERVICE_NAME: ingestion-worker
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      OLLAMA_BASE_URL: http://ollama:11434
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      AI_MODEL: ${AI_MODEL:-llama3.2}
+      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-ollama}
+      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-nomic-embed-text}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    command: ["celery", "-A", "celery_worker:celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+
   analysis-engine:
     build:
-      context: ./services/analysis-engine
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/analysis-engine/Dockerfile
     <<: *service-defaults
     ports:
       - "8004:8004"
@@ -178,16 +220,19 @@ depends_on:
       REDIS_URL: redis://redis:6379
       AUTH_SERVICE_URL: http://auth-service:8001
       GOVERNANCE_SERVICE_URL: http://governance-service:8005
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
-      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-openai}
+      OLLAMA_BASE_URL: http://ollama:11434
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      AI_MODEL: ${AI_MODEL:-llama3.2}
+      DEFAULT_AI_PROVIDER: ${DEFAULT_AI_PROVIDER:-ollama}
+      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-nomic-embed-text}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       auth-service:
+        condition: service_healthy
+      ollama:
         condition: service_healthy
       governance-service:
         condition: service_healthy
@@ -200,8 +245,8 @@ depends_on:
 
   governance-service:
     build:
-      context: ./services/governance-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/governance-service/Dockerfile
     <<: *service-defaults
     ports:
       - "8005:8005"
@@ -225,8 +270,8 @@ depends_on:
 
   notification-service:
     build:
-      context: ./services/notification-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/notification-service/Dockerfile
     <<: *service-defaults
     ports:
       - "8006:8006"
@@ -235,16 +280,23 @@ depends_on:
       SERVICE_PORT: 8006
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
       REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8006/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   curriculum-engine:
     build:
-      context: ./services/curriculum-engine
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/curriculum-engine/Dockerfile
     <<: *service-defaults
     ports:
       - "8007:8007"
@@ -269,8 +321,8 @@ depends_on:
 
   pedagogy-engine:
     build:
-      context: ./services/pedagogy-engine
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/pedagogy-engine/Dockerfile
     <<: *service-defaults
     ports:
       - "8008:8008"
@@ -295,8 +347,8 @@ depends_on:
 
   quiz-engine:
     build:
-      context: ./services/quiz-engine
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/quiz-engine/Dockerfile
     <<: *service-defaults
     ports:
       - "8009:8009"
@@ -321,8 +373,8 @@ depends_on:
 
   module-renderer:
     build:
-      context: ./services/module-renderer
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/module-renderer/Dockerfile
     <<: *service-defaults
     ports:
       - "8010:8010"
@@ -349,8 +401,8 @@ depends_on:
 
   pipeline-orchestrator:
     build:
-      context: ./services/pipeline-orchestrator
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/pipeline-orchestrator/Dockerfile
     <<: *service-defaults
     ports:
       - "8011:8011"
@@ -387,9 +439,61 @@ depends_on:
       api-gateway:
         condition: service_healthy
 
+  presence-service:
+    build:
+      context: .
+      dockerfile: services/presence-service/Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8012:8012"
+    environment:
+      SERVICE_NAME: presence-service
+      SERVICE_PORT: 8012
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8012/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  learner-portal:
+    build:
+      context: .
+      dockerfile: services/learner-portal/Dockerfile
+    <<: *service-defaults
+    ports:
+      - "8013:8013"
+    environment:
+      SERVICE_NAME: learner-portal
+      SERVICE_PORT: 8013
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tt}:${POSTGRES_PASSWORD:-tt_dev_password}@postgres:5432/${POSTGRES_DB:-true_training}
+      REDIS_URL: redis://redis:6379
+      AUTH_SERVICE_URL: http://auth-service:8001
+      PRESENCE_SERVICE_URL: http://presence-service:8012
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8013/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
 volumes:
   postgres_data:
   redis_data:
+  ollama_data:
 
 networks:
   tt-network:

@@ -1,5 +1,7 @@
 """
 Summarizer Agent: Generates a concise summary of a document using an LLM.
+
+Uses the AI provider abstraction layer (ADR-010) for inference.
 """
 
 import json
@@ -14,15 +16,6 @@ class SummarizerAgent(BaseAgent):
     description = "Generates a concise summary of the document content"
 
     async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Generate document summary using LLM.
-
-        Args:
-            document_id: The UUID of the document being analyzed.
-            chunk_ids: List of UUIDs of chunks to process.
-            chunk_texts: List of actual chunk text content.
-            context: Additional context including target_audience.
-        """
         target_audience = context.get("target_audience", "general")
         combined_text = "\n\n".join(chunk_texts[:5])
 
@@ -52,7 +45,7 @@ Respond in JSON format:
             result = {
                 "summary": response,
                 "key_topics": ["analysis pending"],
-                "confidence": 0.5
+                "confidence": 0.5,
             }
 
         return {
@@ -64,5 +57,4 @@ Respond in JSON format:
         }
 
     async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str]) -> bool:
-        """Basic validation: document must have at least one chunk with content."""
         return len(chunk_texts) > 0 and any(len(t.strip()) > 10 for t in chunk_texts)

@@ -1,5 +1,7 @@
 """
 Quiz Generator Agent: Generates assessment questions from document content.
+
+Uses the AI provider abstraction layer (ADR-010) for inference.
 """
 
 import json
@@ -14,15 +16,6 @@ class QuizGeneratorAgent(BaseAgent):
     description = "Generates assessment questions from the document content"
 
     async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Generate assessment questions using LLM.
-
-        Args:
-            document_id: The UUID of the document being analyzed.
-            chunk_ids: List of UUIDs of chunks to process.
-            chunk_texts: List of actual chunk text content.
-            context: Additional context including target_audience.
-        """
         target_audience = context.get("target_audience", "general")
         combined_text = "\n\n".join(chunk_texts[:5])
 
@@ -87,7 +80,6 @@ Respond in JSON format:
         }
 
     async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str]) -> bool:
-        """Basic validation: document must have sufficient content for quiz generation."""
         if len(chunk_texts) == 0:
             return False
         total_chars = sum(len(t) for t in chunk_texts)

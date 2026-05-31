@@ -62,8 +62,11 @@ class EventType(str, Enum):
     NOTIFICATION_DELIVERED   = "notification.delivered"
     NOTIFICATION_FAILED      = "notification.failed"
     # ADR-012: TruePresence identity verification events
-    PRESENCE_SESSION_VERIFIED    = "presence.session.verified"
+    PRESENCE_SESSION_VERIFIED = "presence.session.verified"
     PRESENCE_SESSION_INTERRUPTED = "presence.session.interrupted"
+    SPEC_VIOLATION = "pipeline.spec.violation"
+    PIPELINE_STEP_COMPLETED = "pipeline.step.completed"
+    PIPELINE_STEP_FAILED = "pipeline.step.failed"
 
 
 class BaseEvent(BaseModel):

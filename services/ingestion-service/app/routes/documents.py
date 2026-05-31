@@ -2,6 +2,7 @@
 Ingestion Service Routes - API Endpoints for document management.
 """
 import logging
+import os
 import uuid
 from pathlib import Path
 from typing import List, Optional
@@ -14,7 +15,8 @@ from sqlalchemy import select, insert, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db.session import get_tenant_db
-from shared.middleware.tenant import get_tenant_id
+from shared.middleware.tenant import get_tenant_id, get_user_id
+from shared.middleware.correlation import get_correlation_id
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
 from shared.middleware.deduplication import get_deduplicator
@@ -26,6 +28,9 @@ from ..processors.document_processor import ChunkResult
 
 logger = logging.getLogger(__name__)
 
+_EMBEDDING_MODEL = os.getenv("DEFAULT_EMBEDDING_MODEL", "nomic-embed-text")
+_EMBEDDING_PROVIDER = os.getenv("AI_PROVIDER", "ollama")
+
 ALLOWED_CONTENT_TYPES = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -35,6 +40,10 @@ ALLOWED_CONTENT_TYPES = {
     "text/csv",
 }
 
+<<<<<<< HEAD
+=======
+
+>>>>>>> opencode/brave-wolf
 router = APIRouter()
 
 class DocumentCreateResponse(BaseModel):
@@ -49,7 +58,6 @@ class DocumentOut(BaseModel):
     filename: str
     content_type: str
     size_bytes: int
-    storage_path: str
     status: str
     error_message: Optional[str] = None
     uploaded_by: Optional[uuid.UUID] = None
@@ -74,6 +82,17 @@ async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID
         await out.write(content)
     return str(dest_path)
 
+<<<<<<< HEAD
+=======
+async def _get_embedding(text: str) -> List[float]:
+    try:
+        from shared.embedding import get_embedder
+        embedder = get_embedder()
+        return await embedder.embed(text, model=_EMBEDDING_MODEL)
+    except Exception as exc:
+        logger.warning("Embedding call failed, falling back to zero vector: %s", exc)
+        return [0.0] * 1536
+>>>>>>> opencode/brave-wolf
 
 async def _check_duplicate_upload(tenant_id: uuid.UUID, filename: str, file_size: int) -> bool:
     """Check if this exact file was recently uploaded."""
@@ -100,6 +119,8 @@ async def _publish_event_safely(event: BaseEvent) -> None:
 async def upload_document(
     file: UploadFile = File(...),
     tenant_id: uuid.UUID = Depends(get_tenant_id),
+    user_id: uuid.UUID = Depends(get_user_id),
+    correlation_id: uuid.UUID | None = Depends(get_correlation_id),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> DocumentCreateResponse:
     content_type = file.content_type or "application/octet-stream"
@@ -118,6 +139,7 @@ async def upload_document(
     doc_id = uuid.uuid4()
     storage_path = await _save_upload(file, tenant_id, doc_id, contents)
     await db.execute(insert(Document).values(
+<<<<<<< HEAD
         id=doc_id,
         tenant_id=tenant_id,
         filename=file.filename or "upload",
@@ -125,13 +147,19 @@ async def upload_document(
         size_bytes=len(contents),
         storage_path=storage_path,
         status="uploaded",
+=======
+        id=doc_id, tenant_id=tenant_id, filename=file.filename or "upload",
+        content_type=content_type, size_bytes=len(contents),
+        storage_path=storage_path, status="uploaded", uploaded_by=user_id,
+>>>>>>> opencode/brave-wolf
     ))
     await db.commit()
     await _publish_event_safely(BaseEvent(
         event_type=EventType.DOCUMENT_UPLOADED,
         tenant_id=tenant_id,
         producer_service="ingestion-service",
-        payload={"document_id": str(doc_id), "filename": file.filename, "content_type": content_type, "size_bytes": len(contents)},
+        correlation_id=correlation_id,
+        payload={"document_id": str(doc_id), "filename": file.filename, "content_type": content_type, "size_bytes": len(contents), "uploaded_by": str(user_id)},
     ))
     if hasattr(process_document_task, "delay"):
         process_document_task.delay(str(doc_id), str(tenant_id), storage_path, content_type)
@@ -213,7 +241,13 @@ async def download_document(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    return FileResponse(path=doc.storage_path, filename=doc.filename, media_type=doc.content_type)
+    storage_path = Path(doc.storage_path).resolve()
+    tenant_dir = Path("./data").joinpath(str(tenant_id)).resolve()
+    if not str(storage_path).startswith(str(tenant_dir)):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if not storage_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    return FileResponse(path=str(storage_path), filename=doc.filename, media_type=doc.content_type)
 
 @router.get("/documents/{doc_id}/search", tags=["documents"])
 async def search_chunks(

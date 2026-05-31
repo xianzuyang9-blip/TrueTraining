@@ -17,7 +17,6 @@ app.add_middleware(TenantMiddleware)
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from typing import Optional
 
@@ -25,6 +24,8 @@ from fastapi import Request, HTTPException, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
+
+from shared.config import JWT_SECRET as _JWT_SECRET, JWT_ALGORITHM as _JWT_ALGORITHM
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +36,6 @@ _PUBLIC_PATHS = {
     "/openapi.json",
     "/redoc",
 }
-
-_JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
-_JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 
 
 class TenantMiddleware(BaseHTTPMiddleware):
@@ -167,3 +165,41 @@ def get_tenant_id(request: Request) -> uuid.UUID:
             detail="Tenant context is required.",
         )
     return tenant_id
+
+
+def _decode_jwt_payload(request: Request) -> Optional[dict]:
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header[len("Bearer "):]
+    try:
+        from jose import jwt as jose_jwt
+        return jose_jwt.decode(token, _JWT_SECRET, algorithms=[_JWT_ALGORITHM])
+    except Exception:
+        return None
+
+
+def get_user_id(request: Request) -> uuid.UUID:
+    """
+    FastAPI dependency: extracts user_id (sub) from JWT or raises 401.
+
+    Usage:
+    @router.post("/audit-events")
+    async def create_audit_event(
+        user_id: uuid.UUID = Depends(get_user_id),
+    ):
+        ...
+    """
+    payload = _decode_jwt_payload(request)
+    if payload is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user required.",
+        )
+    sub = payload.get("sub")
+    if not sub:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: missing subject.",
+        )
+    return uuid.UUID(str(sub))

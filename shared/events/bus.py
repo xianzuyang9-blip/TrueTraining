@@ -47,7 +47,6 @@ def _stream_for(event_type: str) -> str:
 class EventBus:
     def __init__(self, redis_url: str):
         self._redis_url = redis_url
-        # fix (L8): was Optional[object] — loses type safety on xadd/xreadgroup calls
         self._client: Optional[AioRedis] = None  # type: ignore[type-arg]
 
     async def connect(self):
@@ -65,7 +64,6 @@ class EventBus:
             raise RuntimeError("EventBus not connected. Call connect() first.")
         stream = _stream_for(event.event_type)
         data = event.to_stream_dict()
-        # fix (M15): was unguarded — Redis failure propagated with no context
         try:
             entry_id = await self._client.xadd(stream, data, maxlen=_STREAM_MAXLEN, approximate=True)
         except Exception as exc:
@@ -75,7 +73,6 @@ class EventBus:
         return entry_id
 
     async def subscribe(self, stream_name: str, group: str, consumer: str, start_id: str = "$", block_ms: int = 2000) -> AsyncIterator[Tuple[str, dict[str, str]]]:
-        # fix (L7): was AsyncIterator[dict] — now reflects actual (msg_id, data) yield
         if not self._client:
             raise RuntimeError("EventBus not connected.")
         try:
@@ -84,7 +81,18 @@ class EventBus:
             if "BUSYGROUP" not in str(e):
                 raise
         while True:
-            messages = await self._client.xreadgroup(groupname=group, consumername=consumer, streams={stream_name: ">"}, count=10, block=block_ms)
+            try:
+                messages = await self._client.xreadgroup(groupname=group, consumername=consumer, streams={stream_name: ">"}, count=10, block=block_ms)
+            except aioredis.ConnectionError:
+                logger.warning("Redis connection lost in subscribe — reconnecting in 2s")
+                import asyncio
+                await asyncio.sleep(2)
+                try:
+                    self._client = aioredis.from_url(self._redis_url, encoding="utf-8", decode_responses=True)
+                except Exception:
+                    logger.exception("Redis reconnection failed")
+                    await asyncio.sleep(5)
+                continue
             if not messages:
                 continue
             for _stream, entries in messages:
@@ -92,6 +100,8 @@ class EventBus:
                     yield msg_id, data
 
     async def ack(self, stream: str, group: str, msg_id: str) -> None:
+        if not self._client:
+            raise RuntimeError("EventBus not connected.")
         await self._client.xack(stream, group, msg_id)
 
 

@@ -39,6 +39,7 @@ def create_lifespan(service_name: str):
         if redis_url:
             bus = init_event_bus(redis_url)
             await bus.connect()
+            app.state.event_bus = bus
 
         yield
 

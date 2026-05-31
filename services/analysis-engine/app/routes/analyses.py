@@ -3,6 +3,7 @@ Analysis Engine Routes - API Endpoints for Analysis Orchestration.
 """
 
 import logging
+import os
 import uuid
 from typing import Dict, List, Optional, Type
 
@@ -11,7 +12,6 @@ from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, ConfigDict, Field
 
-from shared.ai.base import get_ai_provider
 from shared.db.session import get_tenant_db
 from shared.middleware.tenant import get_tenant_id
 from shared.events.bus import get_event_bus
@@ -32,14 +32,6 @@ AGENT_REGISTRY: Dict[str, Type[BaseAgent]] = {
     "quiz_generator": QuizGeneratorAgent,
 }
 
-ALLOWED_CONTENT_TYPES = {
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/msword",
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-}
 
 
 router = APIRouter()
@@ -134,10 +126,12 @@ async def create_analysis(
     analysis_id = uuid.uuid4()
     agents_list = request.agents or ["summarizer"]
 
-    provider = get_ai_provider()
     await db.execute(insert(Analysis).values(
-        id=analysis_id, tenant_id=tenant_id, document_id=request.document_id,
-        status="queued", agents_used=agents_list, model=provider.model_name, provider=provider.name,
+        id=analysis_id,
+        tenant_id=tenant_id,
+        document_id=request.document_id,
+        status="queued",
+        agents_used=agents_list,
     ))
     await db.flush()
 
@@ -145,6 +139,8 @@ async def create_analysis(
     skipped_agents: List[str] = []
     failed_agents: List[str] = []
     completed_count = 0
+    last_model = os.getenv("AI_MODEL", "llama3.2")
+    last_provider = os.getenv("AI_PROVIDER", "ollama")
 
     for agent_name in agents_list:
         agent_cls = AGENT_REGISTRY.get(agent_name)
@@ -193,6 +189,10 @@ async def create_analysis(
             result = await agent_instance.run(request.document_id, chunk_ids, chunk_texts, {"tenant_id": tenant_id, "target_audience": request.target_audience})
             tokens_used = result.get("tokens_used", 0)
             total_tokens += tokens_used
+            if "model_used" in result:
+                last_model = result["model_used"]
+            if "provider" in result:
+                last_provider = result["provider"]
             await db.execute(update(AgentTurn).where(AgentTurn.id == turn_id).values(
                 status="completed", role=agent_instance.name, response=str(result), tokens_used=tokens_used,
             ))
@@ -201,8 +201,8 @@ async def create_analysis(
             await _publish_governance_event(
                 tenant_id=tenant_id,
                 event_type_str="ai_inference",
-                ai_model=provider.model_name,
-                ai_provider=provider.name,
+                ai_model=last_model,
+                ai_provider=last_provider,
                 outcome={"agent": agent_name, "analysis_id": str(analysis_id), "tokens": tokens_used},
             )
         except Exception as e:
@@ -222,7 +222,12 @@ async def create_analysis(
         error_msg = f"Agents failed: {', '.join(failed_agents)}"
 
     await db.execute(update(Analysis).where(Analysis.id == analysis_id).values(
-        status=final_status, input_tokens=total_tokens, output_tokens=total_tokens, error_message=error_msg,
+        status=final_status,
+        model=last_model,
+        provider=last_provider,
+        input_tokens=total_tokens,
+        output_tokens=total_tokens,
+        error_message=error_msg,
     ))
     await db.commit()
 

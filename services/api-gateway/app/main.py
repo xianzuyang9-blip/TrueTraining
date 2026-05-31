@@ -9,14 +9,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import uuid
 from contextlib import asynccontextmanager
 import httpx
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from shared.middleware.rate_limit import setup_rate_limiting
-from shared.middleware.tenant import TenantMiddleware
+from shared.middleware.tenant import TenantMiddleware, get_tenant_id, get_user_id
+from shared.middleware.correlation import CorrelationIdMiddleware
 from shared.http import ResilientHttpClient, CircuitBreakerError
 from typing import Optional
 
@@ -39,6 +41,9 @@ SERVICES = {
     "pedagogy": os.getenv("PEDAGOGY_ENGINE_URL", "http://pedagogy-engine:8008"),
     "quiz": os.getenv("QUIZ_ENGINE_URL", "http://quiz-engine:8009"),
     "renderer": os.getenv("MODULE_RENDERER_URL", "http://module-renderer:8010"),
+    "pipeline": os.getenv("PIPELINE_ORCHESTRATOR_URL", "http://pipeline-orchestrator:8011"),
+    "presence": os.getenv("PRESENCE_SERVICE_URL", "http://presence-service:8012"),
+    "learner": os.getenv("LEARNER_PORTAL_URL", "http://learner-portal:8013"),
 }
 
 # Trusted CORS origins — set CORS_ALLOWED_ORIGINS env var as a comma-separated list.
@@ -78,6 +83,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(TenantMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 setup_rate_limiting(app)
 
 # =============================================================
@@ -95,25 +101,9 @@ async def health():
 @app.post("/pipeline/ingest-and-generate")
 async def ingest_and_generate_pipeline(
     request: Request,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
+    user_id: uuid.UUID = Depends(get_user_id),
 ):
-    """
-    Orchestrate the full document-to-training pipeline.
-
-    Request body:
-    {
-        "document_id": "uuid",
-        "target_audience": "general",
-        "duration_hours": 8
-    }
-
-    Response:
-    {
-        "pipeline_id": "uuid",
-        "status": "completed",
-        "training_package_id": "uuid",
-        "download_url": "/packages/{id}/download"
-    }
-    """
     body = await request.json()
     document_id = body.get("document_id")
     target_audience = body.get("target_audience", "general")
@@ -122,8 +112,11 @@ async def ingest_and_generate_pipeline(
     if not document_id:
         raise HTTPException(status_code=400, detail="document_id is required")
 
-    tenant_id = request.headers.get("X-Tenant-ID")
-    headers = {"X-Tenant-ID": tenant_id} if tenant_id else {}
+    headers = {
+        "X-Tenant-ID": str(tenant_id),
+        "Authorization": request.headers.get("Authorization", ""),
+        "X-Correlation-ID": request.headers.get("X-Correlation-ID", ""),
+    }
 
     if not _http_client:
         raise HTTPException(status_code=503, detail="Service unavailable")
@@ -261,15 +254,20 @@ async def proxy_renderer(request: Request, path: str):
     return await _proxy_request(request, SERVICES["renderer"], path)
 
 async def _proxy_request(request: Request, service_url: str, path: str):
-    """Proxy request to backend service with retry logic and circuit breaker."""
+    """Proxy request to backend service with retry logic, circuit breaker, and safe header forwarding."""
+    _STRIPPED_HEADERS = {
+        "host", "content-length", "connection", "keep-alive",
+        "proxy-authorization", "proxy-authenticate", "te", "trailers",
+        "upgrade", "transfer-encoding",
+    }
     if not _http_client:
         raise HTTPException(status_code=503, detail="Service unavailable")
-    
+
     url = f"{service_url}/{path}"
     headers = {
         key: value
         for key, value in request.headers.items()
-        if key.lower() not in ["host", "content-length"]
+        if key.lower() not in _STRIPPED_HEADERS
     }
     try:
         response = await _http_client.request(

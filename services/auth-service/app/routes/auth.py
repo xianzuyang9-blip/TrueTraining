@@ -9,7 +9,6 @@ All auth events are published to the event bus — ADR-006.
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -21,6 +20,7 @@ from pydantic import BaseModel, EmailStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.config import JWT_SECRET as _JWT_SECRET, JWT_ALGORITHM as _JWT_ALGORITHM, JWT_EXPIRE_MINUTES as _JWT_EXPIRE_M
 from shared.db.session import get_db
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
@@ -30,9 +30,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-_JWT_SECRET = os.environ.get("JWT_SECRET", "dev-secret-change-me")
-_JWT_ALGORITHM = os.environ.get("JWT_ALGORITHM", "HS256")
-_JWT_EXPIRE_M = int(os.environ.get("JWT_EXPIRE_MINUTES", "60"))
 
 _oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
