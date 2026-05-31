@@ -368,6 +368,18 @@ services:
       retries: 5
       start_period: 15s
 
+  ui-web:
+    build:
+      context: ./services/ui-web
+      dockerfile: Dockerfile
+    <<: *service-defaults
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    depends_on:
+      - api-gateway
+
 volumes:
   postgres_data:
   redis_data:

@@ -20,7 +20,8 @@ export default function DashboardPage() {
       router.push('/login');
       return;
     }
-    fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/auth/me`, {
+    
+    fetch(`${process.env.NEXT_PUBLIC_API_URL || ''}/api/v1/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((res) => {
@@ -46,6 +47,10 @@ export default function DashboardPage() {
         <p className="text-gray-500">Loading...</p>
       </div>
     );
+  }
+
+  if (!user) {
+    return null;
   }
 
   return (

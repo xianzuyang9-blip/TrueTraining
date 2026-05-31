@@ -218,6 +218,42 @@ async def ingest_and_generate_pipeline(
 # Proxy Routes (for direct service access)
 # =============================================================
 
+@app.api_route("/auth/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_auth(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["auth"], f"auth/{path}")
+
+@app.api_route("/api/v1/auth/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_auth_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["auth"], f"auth/{path}")
+
+@app.api_route("/api/v1/workspace/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_workspace_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["workspace"], path)
+
+@app.api_route("/api/v1/ingestion/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_ingestion_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["ingestion"], path)
+
+@app.api_route("/api/v1/analysis/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_analysis_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["analysis"], path)
+
+@app.api_route("/api/v1/curriculum/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_curriculum_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["curriculum"], path)
+
+@app.api_route("/api/v1/pedagogy/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_pedagogy_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["pedagogy"], path)
+
+@app.api_route("/api/v1/quiz/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_quiz_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["quiz"], path)
+
+@app.api_route("/api/v1/renderer/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_renderer_v1(request: Request, path: str):
+    return await _proxy_request(request, SERVICES["renderer"], path)
+
 @app.api_route("/ingestion/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_ingestion(request: Request, path: str):
     return await _proxy_request(request, SERVICES["ingestion"], path)
