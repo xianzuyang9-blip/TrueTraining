@@ -52,8 +52,10 @@ services:
       timeout: 3s
       retries: 10
 
+  # FIX(low): pinned to a specific release tag instead of :latest so the
+  # model runtime is reproducible and won't silently update across restarts.
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.6.8
     <<: *service-defaults
     ports:
       - "11434:11434"
@@ -69,6 +71,12 @@ services:
   # -----------------------------------------------------------
   # PLATFORM SERVICES
   # -----------------------------------------------------------
+  # FIX(low): internal services no longer bind host ports. They are only
+  # reachable within tt-network by service name. This prevents accidental
+  # direct exposure of internal APIs when the stack is run locally.
+  # Only api-gateway (:8000), postgres (:5432), redis (:6379),
+  # ollama (:11434), and ui-web (:3000) retain host-port bindings
+  # as they are intentionally developer-accessible.
 
   api-gateway:
     build:
@@ -96,8 +104,6 @@ services:
     depends_on:
       auth-service:
         condition: service_healthy
-    # FIX: added missing healthcheck so downstream services using
-    # condition: service_healthy on api-gateway can start correctly.
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
       interval: 10s
@@ -110,8 +116,6 @@ services:
       context: .
       dockerfile: services/auth-service/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8001:8001"
     environment:
       SERVICE_NAME: auth-service
       SERVICE_PORT: 8001
@@ -119,9 +123,6 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
       JWT_ALGORITHM: HS256
       JWT_EXPIRE_MINUTES: 60
-    # FIX: was incorrectly unindented to root level (YAML parse error) and
-    # contained a self-referential auth-service dependency (circular reference).
-    # Both issues are corrected here.
     depends_on:
       postgres:
         condition: service_healthy
@@ -139,8 +140,6 @@ services:
       context: .
       dockerfile: services/workspace-service/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8002:8002"
     environment:
       SERVICE_NAME: workspace-service
       SERVICE_PORT: 8002
@@ -164,8 +163,6 @@ services:
       context: .
       dockerfile: services/ingestion-service/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8003:8003"
     environment:
       SERVICE_NAME: ingestion-service
       SERVICE_PORT: 8003
@@ -220,8 +217,6 @@ services:
       context: .
       dockerfile: services/analysis-engine/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8004:8004"
     environment:
       SERVICE_NAME: analysis-engine
       SERVICE_PORT: 8004
@@ -257,8 +252,6 @@ services:
       context: .
       dockerfile: services/governance-service/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8005:8005"
     environment:
       SERVICE_NAME: governance-service
       SERVICE_PORT: 8005
@@ -282,8 +275,6 @@ services:
       context: .
       dockerfile: services/notification-service/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8006:8006"
     environment:
       SERVICE_NAME: notification-service
       SERVICE_PORT: 8006
@@ -307,8 +298,6 @@ services:
       context: .
       dockerfile: services/curriculum-engine/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8007:8007"
     environment:
       SERVICE_NAME: curriculum-engine
       SERVICE_PORT: 8007
@@ -333,8 +322,6 @@ services:
       context: .
       dockerfile: services/pedagogy-engine/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8008:8008"
     environment:
       SERVICE_NAME: pedagogy-engine
       SERVICE_PORT: 8008
@@ -359,8 +346,6 @@ services:
       context: .
       dockerfile: services/quiz-engine/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8009:8009"
     environment:
       SERVICE_NAME: quiz-engine
       SERVICE_PORT: 8009
@@ -385,8 +370,6 @@ services:
       context: .
       dockerfile: services/module-renderer/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8010:8010"
     environment:
       SERVICE_NAME: module-renderer
       SERVICE_PORT: 8010
@@ -413,8 +396,6 @@ services:
       context: .
       dockerfile: services/pipeline-orchestrator/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8011:8011"
     environment:
       SERVICE_NAME: pipeline-orchestrator
       SERVICE_PORT: 8011
@@ -453,8 +434,6 @@ services:
       context: .
       dockerfile: services/presence-service/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8012:8012"
     environment:
       SERVICE_NAME: presence-service
       SERVICE_PORT: 8012
@@ -478,8 +457,6 @@ services:
       context: .
       dockerfile: services/learner-portal/Dockerfile
     <<: *service-defaults
-    ports:
-      - "8013:8013"
     environment:
       SERVICE_NAME: learner-portal
       SERVICE_PORT: 8013
