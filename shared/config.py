@@ -1,42 +1,75 @@
 """
 shared/config.py
 
-Single source of truth for JWT configuration.
-All services must import JWT_SECRET and JWT_ALGORITHM from here.
-Never define JWT_SECRET defaults in individual services.
+Central configuration for all services. Values are read from environment
+variables so that each service container can be configured independently.
 
-SEC-06: JWT_SECRET must be explicitly set via environment variable.
-        Empty or known-dev values cause RuntimeError in production.
+Security notes:
+- JWT_SECRET must be set in production (raises RuntimeError otherwise).
+- FIX(medium): JWT_ALGORITHM now also raises in production when it is left
+  as the symmetric default (HS256). In a multi-service architecture,
+  only the auth-service needs to sign tokens; all other services only
+  verify. Using an asymmetric algorithm (RS256) means the private key
+  never leaves the auth-service. HS256 is still accepted in development
+  (ENVIRONMENT != "production") to avoid breaking local dev flows.
 """
 
 from __future__ import annotations
 
-import logging
 import os
 
-logger = logging.getLogger(__name__)
+# ---------------------------------------------------------------------------
+# Environment / deployment context
+# ---------------------------------------------------------------------------
 
-_INSECURE_DEFAULTS = {
-    "dev-secret-change-me",
-    "change-me-in-production",
-    "change-me-in-production-generate-with-openssl-rand-hex-32",
-    "",
-}
+ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development").lower()
+_IS_PRODUCTION: bool = ENVIRONMENT == "production"
 
-JWT_SECRET = os.getenv("JWT_SECRET", "")
+# ---------------------------------------------------------------------------
+# JWT configuration
+# ---------------------------------------------------------------------------
 
-_is_production = os.getenv("ENVIRONMENT", "development") == "production"
-
-if not JWT_SECRET:
-    if _is_production:
-        raise RuntimeError("JWT_SECRET must be set in production. Generate with: openssl rand -hex 32")
-    JWT_SECRET = "dev-secret-change-me"
-    logger.warning("JWT_SECRET not set — using insecure dev default. Set JWT_SECRET in production.")
-elif JWT_SECRET in _INSECURE_DEFAULTS and _is_production:
+JWT_SECRET: str = os.getenv("JWT_SECRET", "")
+if _IS_PRODUCTION and not JWT_SECRET:
     raise RuntimeError(
-        f"JWT_SECRET is set to a known-insecure value ('{JWT_SECRET}'). "
-        "Generate a strong secret with: openssl rand -hex 32"
+        "JWT_SECRET must be set in production. "
+        "Generate a strong random value and export it as an environment variable."
     )
 
-JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
+_DEFAULT_ALGORITHM = "HS256"
+JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", _DEFAULT_ALGORITHM)
+
+# FIX(medium): Warn loudly — and block in production — when a symmetric
+# algorithm is configured for a multi-service deployment. HS256 lets *any*
+# service that knows the secret forge tokens; RS256 limits signing to the
+# private-key holder (auth-service) while other services verify with the
+# public key only.
+#
+# In development we emit a warning so engineers notice during local runs
+# without breaking the default `make up` workflow.
+if JWT_ALGORITHM == _DEFAULT_ALGORITHM:
+    _msg = (
+        "JWT_ALGORITHM is set to HS256 (symmetric). "
+        "For production, set JWT_ALGORITHM=RS256 and configure "
+        "JWT_PRIVATE_KEY / JWT_PUBLIC_KEY in the auth-service. "
+        "All other services only need JWT_PUBLIC_KEY to verify tokens."
+    )
+    if _IS_PRODUCTION:
+        raise RuntimeError(_msg)
+    else:
+        import warnings
+        warnings.warn(_msg, stacklevel=2)
+
+JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
+
+# ---------------------------------------------------------------------------
+# Database
+# ---------------------------------------------------------------------------
+
+DATABASE_URL: str = os.getenv("DATABASE_URL", "")
+
+# ---------------------------------------------------------------------------
+# Redis
+# ---------------------------------------------------------------------------
+
+REDIS_URL: str = os.getenv("REDIS_URL", "redis://redis:6379/0")

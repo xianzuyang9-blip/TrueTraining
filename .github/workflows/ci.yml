@@ -24,11 +24,15 @@ jobs:
       - name: Ruff check — shared
         run: ruff check shared/
 
+      # FIX(high): removed `|| true` — ruff errors now fail the build.
+      # Previously every service lint step was silenced, making the lint
+      # job purely decorative. A broken service will now produce a red CI
+      # check on push/PR.
       - name: Ruff check — services
         run: |
           for svc in services/*/; do
             echo "=> $svc"
-            ruff check "$svc" || true
+            ruff check "$svc"
           done
 
   test:
@@ -42,21 +46,38 @@ jobs:
           python-version: "3.11"
           cache: pip
 
+      # FIX(medium): install requirements for every service that has tests.
+      # Previously only auth-service and ingestion-service requirements were
+      # installed, and only workspace-service and ingestion-service tests ran.
       - name: Install test dependencies
         run: |
-          pip install pytest==8.3.3 pytest-asyncio==0.24.0 aiosqlite
-          pip install -r services/auth-service/requirements.txt
-          pip install -r services/ingestion-service/requirements.txt
+          pip install pytest==8.3.3 pytest-asyncio==0.24.0 aiosqlite httpx
+          for svc in services/*/; do
+            req="$svc/requirements.txt"
+            if [ -f "$req" ]; then
+              echo "=> installing $req"
+              pip install -r "$req"
+            fi
+          done
 
-      - name: Run tests — workspace-service
+      # FIX(medium): run tests for every service that ships a tests/ directory,
+      # not just the two that were previously hard-coded.
+      - name: Run tests — all services
         env:
           PYTHONPATH: .
-        run: pytest services/workspace-service/tests/ -v
-
-      - name: Run tests — ingestion-service
-        env:
-          PYTHONPATH: .
-        run: pytest services/ingestion-service/tests/ -v
+        run: |
+          found=0
+          for svc in services/*/; do
+            testdir="${svc}tests"
+            if [ -d "$testdir" ]; then
+              echo "==> pytest $testdir"
+              pytest "$testdir" -v
+              found=1
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No service test directories found — skipping"
+          fi
 
   docker-build:
     name: Docker build (${{ matrix.service }})
@@ -72,6 +93,17 @@ jobs:
           - analysis-engine
           - governance-service
           - notification-service
+          # FIX(medium): added the 8 services previously omitted from the
+          # matrix. Broken Dockerfiles in these services were never caught
+          # on push/PR.
+          - curriculum-engine
+          - pedagogy-engine
+          - quiz-engine
+          - module-renderer
+          - pipeline-orchestrator
+          - presence-service
+          - learner-portal
+          - ui-web
     steps:
       - uses: actions/checkout@v4
 
