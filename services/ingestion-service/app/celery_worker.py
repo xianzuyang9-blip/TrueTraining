@@ -67,7 +67,15 @@ async def _process_document_in_db(
     content_type: str,
     request_id: Optional[str] = None,
 ):
-    async for db in get_db(tenant_uuid):
+    from shared.events.bus import init_event_bus
+    import os
+    
+    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
+    bus = init_event_bus(redis_url)
+    await bus.connect()
+    
+    try:
+        async for db in get_db(tenant_uuid):
         try:
             await update_document_status(db, doc_uuid, "processing")
 
@@ -130,3 +138,5 @@ async def _process_document_in_db(
                 },
             ))
             raise
+    finally:
+        await bus.disconnect()

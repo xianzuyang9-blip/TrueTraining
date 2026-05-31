@@ -17,6 +17,7 @@ from shared.db.session import get_tenant_db
 from shared.middleware.tenant import get_tenant_id
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
+from shared.middleware.deduplication import get_deduplicator
 from ..celery_worker import process_document_task
 from ..models.document import Document
 from ..models.chunk import DocumentChunk
@@ -73,6 +74,21 @@ async def _save_upload(file: UploadFile, tenant_id: uuid.UUID, doc_id: uuid.UUID
         await out.write(content)
     return str(dest_path)
 
+
+async def _check_duplicate_upload(tenant_id: uuid.UUID, filename: str, file_size: int) -> bool:
+    """Check if this exact file was recently uploaded."""
+    try:
+        dedup = get_deduplicator()
+        request_data = {
+            "tenant_id": str(tenant_id),
+            "filename": filename,
+            "size": file_size,
+        }
+        return await dedup.check_and_mark(f"document_upload:{tenant_id}", request_data)
+    except Exception as e:
+        logger.warning("Failed to check duplicate: %s", e)
+        return False
+
 async def _publish_event_safely(event: BaseEvent) -> None:
     try:
         bus = get_event_bus()
@@ -93,6 +109,12 @@ async def upload_document(
     contents = await file.read()
     if len(contents) > max_bytes:
         raise HTTPException(status_code=413, detail="File too large")
+    
+    is_duplicate = await _check_duplicate_upload(tenant_id, file.filename or "unknown", len(contents))
+    if is_duplicate:
+        logger.warning("Duplicate upload detected: %s (tenant: %s)", file.filename, tenant_id)
+        raise HTTPException(status_code=409, detail="This file was recently uploaded")
+    
     doc_id = uuid.uuid4()
     storage_path = await _save_upload(file, tenant_id, doc_id, contents)
     await db.execute(insert(Document).values(

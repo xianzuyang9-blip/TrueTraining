@@ -136,7 +136,7 @@ class ResilientHttpClient:
                 
                 await asyncio.sleep(delay)
             
-            except httpx.HTTPStatusError as e:
+            except httpx.HTTPStatusError:
                 self._record_failure(service_name)
                 raise
         
@@ -149,7 +149,7 @@ class ResilientHttpClient:
         try:
             parsed = httpx.URL(url)
             return f"{parsed.host}:{parsed.port or 80}"
-        except:
+        except httpx.InvalidURL:
             return "unknown"
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
