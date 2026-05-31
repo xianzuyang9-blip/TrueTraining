@@ -7,16 +7,14 @@ Extracts the tenant_id claim from the Bearer JWT on every incoming request
 and stores it on ``request.state.tenant_id``. Services can read that value
 from any dependency or route handler without touching the token again.
 
-Fixes applied (see inline comments):
-FIX(medium): Collapsed _decode_jwt_tenant_id and _decode_jwt_payload into a
-  single private helper (_decode_jwt) so there is exactly ONE decode path in
-  the codebase. Previously the middleware decoded independently from the
-  auth dependency, doubling the decode cost per request and creating two
-  divergent paths that could drift if one was updated without the other.
-
-FIX(low): The two near-duplicate private functions (_decode_jwt_tenant_id
-  and _decode_jwt_payload) have been replaced by the single _decode_jwt
-  helper below.
+Fixes applied:
+FIX(high)  T-1: get_tenant_id and get_user_id now catch ValueError when the
+  JWT claim is not a valid UUID and raise HTTP 401 instead of letting a raw
+  500 propagate to the client.
+FIX(low)   T-2: HTTPException / status imports hoisted to module level.
+  Previously they were re-imported inside the function body on every hot-path
+  call — a deferred-import pattern that adds unnecessary overhead at request
+  time in a high-frequency dependency.
 """
 
 from __future__ import annotations
@@ -25,7 +23,8 @@ import logging
 import uuid
 from typing import Optional
 
-from fastapi import Depends
+from fastapi import HTTPException, status
+from fastapi import Depends  # noqa: F401 — re-exported for consumers
 from jose import JWTError, jwt
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -35,10 +34,9 @@ from shared.config import JWT_ALGORITHM, JWT_SECRET
 
 logger = logging.getLogger(__name__)
 
+
 # ---------------------------------------------------------------------------
-# FIX: single JWT decode helper — replaces the two near-duplicate functions
-# (_decode_jwt_tenant_id and _decode_jwt_payload) that previously existed.
-# Both did identical Bearer extraction + jose_jwt.decode().
+# Single JWT decode helper
 # ---------------------------------------------------------------------------
 
 def _decode_jwt(authorization: Optional[str]) -> Optional[dict]:
@@ -68,38 +66,50 @@ def _decode_jwt(authorization: Optional[str]) -> Optional[dict]:
 
 
 # ---------------------------------------------------------------------------
-# FastAPI dependency helpers — read pre-decoded claims from request.state
+# FastAPI dependency helpers
 # ---------------------------------------------------------------------------
 
 def get_tenant_id(request: Request) -> uuid.UUID:
     """FastAPI dependency: return the tenant_id from the decoded JWT payload."""
     tid = getattr(request.state, "tenant_id", None)
     if tid is None:
-        from fastapi import HTTPException, status
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid tenant context.",
         )
-    return uuid.UUID(str(tid))
+    # FIX(high) T-1: catch ValueError so a malformed UUID claim produces a
+    # clean 401 rather than an unhandled 500.
+    try:
+        return uuid.UUID(str(tid))
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid tenant_id claim in token.",
+        )
 
 
 def get_user_id(request: Request) -> uuid.UUID:
     """FastAPI dependency: return the user sub claim from the decoded JWT payload."""
     payload = getattr(request.state, "jwt_payload", None)
     if payload is None:
-        from fastapi import HTTPException, status
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid authentication.",
         )
     sub = payload.get("sub")
     if not sub:
-        from fastapi import HTTPException, status
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token missing subject claim.",
         )
-    return uuid.UUID(str(sub))
+    # FIX(high) T-1: same guard for the sub claim.
+    try:
+        return uuid.UUID(str(sub))
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid subject claim in token.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -119,13 +129,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         authorization: Optional[str] = request.headers.get("Authorization")
 
-        # Single decode — result stored on state for downstream consumers.
         payload = _decode_jwt(authorization)
 
         if payload is not None:
             request.state.tenant_id = payload.get("tenant_id")
-            # Cache the full payload so auth dependencies can access other
-            # claims (sub, email, jti, exp) without a second decode.
             request.state.jwt_payload = payload
         else:
             request.state.tenant_id = None
