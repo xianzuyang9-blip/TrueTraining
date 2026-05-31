@@ -124,15 +124,20 @@ async def ingest_and_generate_pipeline(
     tenant_id = request.headers.get("X-Tenant-ID")
     headers = {"X-Tenant-ID": tenant_id} if tenant_id else {}
 
+    if not _http_client:
+        raise HTTPException(status_code=503, detail="Service unavailable")
+
     async def _call_service(url: str, json_body: dict, step_name: str) -> dict:
         for attempt in range(3):
             try:
-                async with httpx.AsyncClient(timeout=120.0) as client:
-                    resp = await client.post(url, json=json_body, headers=headers)
+                resp = await _http_client.post(url, json=json_body, headers=headers)
                 if resp.status_code == 201:
                     return resp.json()
-                text = await resp.aread()
-                logger.warning("%s returned %d (attempt %d): %s", step_name, resp.status_code, attempt + 1, text[:200])
+                text = resp.text[:200] if resp.content else ""
+                logger.warning("%s returned %d (attempt %d): %s", step_name, resp.status_code, attempt + 1, text)
+            except CircuitBreakerError as e:
+                logger.error("%s circuit breaker open: %s", step_name, e)
+                raise HTTPException(status_code=503, detail=f"{step_name} service unavailable (circuit breaker open)")
             except (httpx.HTTPError, asyncio.TimeoutError) as e:
                 logger.warning("%s failed (attempt %d): %s", step_name, attempt + 1, e)
             if attempt < 2:
