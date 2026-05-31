@@ -28,6 +28,7 @@ __all__ = [
     "AnalysisCompletedEvent",
     "PresenceVerifiedEvent",
     "PresenceInterruptedEvent",
+    "PipelineStartedEvent",
 ]
 
 
@@ -65,8 +66,9 @@ class EventType(str, Enum):
     PRESENCE_SESSION_VERIFIED = "presence.session.verified"
     PRESENCE_SESSION_INTERRUPTED = "presence.session.interrupted"
     SPEC_VIOLATION = "pipeline.spec.violation"
+    PIPELINE_STARTED        = "pipeline.started"
     PIPELINE_STEP_COMPLETED = "pipeline.step.completed"
-    PIPELINE_STEP_FAILED = "pipeline.step.failed"
+    PIPELINE_STEP_FAILED    = "pipeline.step.failed"
 
 
 class BaseEvent(BaseModel):
@@ -179,4 +181,22 @@ class PresenceInterruptedEvent(BaseEvent):
         interrupted_at:      datetime  = Field(description="UTC timestamp of the interruption.")
         reason:              str       = Field(description="Interruption reason: 'face_not_detected' | 'identity_mismatch' | 'liveness_failed' | 'camera_unavailable'.")
         resumable:           bool      = Field(description="Whether the session can resume per tenant policy.")
+    payload: Payload  # type: ignore[assignment]
+
+
+class PipelineStartedEvent(BaseEvent):
+    """Emitted by pipeline-orchestrator when a new pipeline run is queued.
+
+    Consumed by the pipeline worker to begin the multi-stage generation
+    process: Analysis → Curriculum → Lessons → Quizzes → Package.
+    """
+    event_type: EventType = EventType.PIPELINE_STARTED
+
+    class Payload(BaseModel):
+        pipeline_id:      uuid.UUID       = Field(description="UUID of the PipelineRun record.")
+        document_id:      uuid.UUID       = Field(description="UUID of the source document to process.")
+        generation_run_id: uuid.UUID      = Field(description="UUID correlating all provenance records for this run.")
+        target_audience:  str             = Field(description="Intended audience descriptor, e.g. 'general' or 'advanced'.")
+        duration_hours:   Optional[int]   = Field(default=None, description="Requested training duration in hours, if specified.")
+
     payload: Payload  # type: ignore[assignment]

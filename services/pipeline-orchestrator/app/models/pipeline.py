@@ -9,6 +9,17 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 
+# Default step status map written when a run is first created.
+# Workers update individual keys as each stage completes or fails.
+_DEFAULT_STEP_STATUSES: dict = {
+    "analysis":   "pending",
+    "curriculum": "pending",
+    "lessons":    "pending",
+    "quizzes":    "pending",
+    "packaging":  "pending",
+}
+
+
 class PipelineRun(Base):
     __tablename__ = "pipeline_runs"
 
@@ -22,6 +33,14 @@ class PipelineRun(Base):
     status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
     target_audience: Mapped[str | None] = mapped_column(String(128), nullable=True)
     duration_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # FIX: track per-step execution status so the status endpoint can
+    # reflect real progress rather than returning hardcoded 'pending' strings.
+    # Workers update individual keys (e.g. {"analysis": "running"}) via
+    # a targeted JSONB merge; the full dict is returned verbatim by the
+    # GET /pipeline/runs/{id}/status endpoint.
+    step_statuses: Mapped[dict] = mapped_column(
+        JSONB, default=lambda: dict(_DEFAULT_STEP_STATUSES), nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False,
     )

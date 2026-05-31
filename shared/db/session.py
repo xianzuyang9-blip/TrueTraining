@@ -18,6 +18,11 @@ then query), we register a ``after_transaction_end`` hook on the
 sync engine that re-issues SET LOCAL when a new transaction begins
 inside the same connection.  This guarantees RLS stays active for
 the entire lifetime of the session.
+
+Fixes applied:
+FIX(low) S-1: add dispose_db() so the shared lifespan teardown can
+  cleanly close all pooled connections on shutdown instead of leaking
+  them. Called from shared/lifespan.py during the shutdown phase.
 """
 
 from __future__ import annotations
@@ -77,6 +82,18 @@ def init_db(database_url: str, echo: bool = False):
         expire_on_commit=False,
         autoflush=False,
     )
+
+
+async def dispose_db() -> None:
+    """FIX(low) S-1: Dispose the engine connection pool on shutdown.
+
+    Called by shared/lifespan.py during the teardown phase so all pooled
+    Postgres connections are cleanly closed rather than leaked when a
+    service container stops.
+    """
+    global _engine
+    if _engine is not None:
+        await _engine.dispose()
 
 
 def _install_rls_hook(engine) -> None:

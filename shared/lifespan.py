@@ -17,6 +17,17 @@ FIX(medium) L-2: init_db() was called without error handling. An invalid
   The call is now wrapped in a try/except that logs the service name and
   the underlying error before re-raising so operators know exactly which
   service failed and why.
+FIX(medium) L-3: JWT_SECRET was not validated at startup. In development
+  an empty secret causes jose.jwt.decode to raise at request time with a
+  cryptic error rather than at startup where the cause is obvious. We now
+  check for a non-empty JWT_SECRET (and non-empty JWT_ALGORITHM) during
+  the startup phase so misconfigured services fail fast before accepting
+  any traffic. Production enforcement is already handled by shared/config.py;
+  this check adds defence-in-depth for development environments.
+FIX(low)   L-4: Engine connection pool was never disposed on shutdown.
+  Containers that restart (e.g. during rolling deploys) leaked idle
+  Postgres connections until the server-side idle timeout closed them.
+  dispose_db() is now called in the teardown phase.
 
 Usage:
     from shared.lifespan import create_lifespan
@@ -32,7 +43,7 @@ from typing import AsyncGenerator
 
 from fastapi import FastAPI
 
-from shared.db.session import init_db
+from shared.db.session import init_db, dispose_db
 from shared.events.bus import init_event_bus, EventBus
 
 logger = logging.getLogger(__name__)
@@ -56,6 +67,25 @@ def create_lifespan(service_name: str):
             raise RuntimeError(
                 f"{service_name}: REDIS_URL is not set. "
                 "Check your .env file or compose environment block."
+            )
+
+        # FIX(medium) L-3: validate JWT_SECRET early so auth failures surface
+        # at startup rather than mid-request with a cryptic jose error.
+        # Production enforcement is already in shared/config.py; this check
+        # adds a clear message for development environments where ENVIRONMENT
+        # is not set to 'production'.
+        jwt_secret = os.getenv("JWT_SECRET", "")
+        if not jwt_secret:
+            raise RuntimeError(
+                f"{service_name}: JWT_SECRET is not set. "
+                "Set JWT_SECRET in your .env file or compose environment block."
+            )
+
+        jwt_algorithm = os.getenv("JWT_ALGORITHM", "")
+        if not jwt_algorithm:
+            raise RuntimeError(
+                f"{service_name}: JWT_ALGORITHM is not set. "
+                "Set JWT_ALGORITHM (e.g. HS256 for dev, RS256 for production)."
             )
 
         # FIX(medium) L-2: wrap init_db so startup errors are attributed
@@ -89,6 +119,9 @@ def create_lifespan(service_name: str):
         if bus:
             await bus.disconnect()
 
+        # FIX(low) L-4: dispose the engine pool so Postgres connections are
+        # cleanly closed rather than leaked on container shutdown.
+        await dispose_db()
         logger.info("%s shut down", service_name)
 
     return lifespan
