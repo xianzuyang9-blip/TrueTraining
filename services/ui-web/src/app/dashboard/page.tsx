@@ -70,11 +70,19 @@ export default function DashboardPage() {
         </div>
       </header>
       <main className="max-w-6xl mx-auto px-6 py-8">
-        <div className="mb-8">
-          <h2 className="text-2xl font-semibold text-gray-900">
-            Welcome back{user?.full_name ? `, ${user.full_name}` : ''}!
-          </h2>
-          <p className="text-gray-500 mt-1">Here&apos;s your training overview.</p>
+        <div className="mb-8 flex items-center justify-between">
+          <div>
+            <h2 className="text-2xl font-semibold text-gray-900">
+              Welcome back{user?.full_name ? `, ${user.full_name}` : ''}!
+            </h2>
+            <p className="text-gray-500 mt-1">Here&apos;s your training overview.</p>
+          </div>
+          <button
+            onClick={() => router.push('/upload')}
+            className="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-6 py-2.5 rounded-lg transition-colors"
+          >
+            Upload Document
+          </button>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="bg-white rounded-xl border border-gray-200 p-6">
