@@ -1,51 +1,67 @@
 """
 Concept Mapper Agent: Extracts key concepts and relationships from document content.
-
-This agent identifies the main topics, subtopics, and their interconnections.
 """
 
+import json
 import uuid
 from typing import Any, Dict
+from shared.ai.base import get_ai_provider
 from .base import BaseAgent
+
 
 class ConceptMapperAgent(BaseAgent):
     name = "concept_mapper"
     description = "Extracts key concepts and their relationships from the document"
-    
-    async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], context: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Simulate concept mapping.
-        
-        In production:
-        1. Fetch chunk content from database.
-        2. Use LLM to identify key concepts and relationships.
-        3. Build a concept graph (nodes and edges).
-        4. Return structured output.
-        """
-        # Placeholder logic
-        concepts = {
-            "main_concepts": [
-                {"id": "concept_1", "name": "Introduction to Topic", "description": "Overview of the topic"},
-                {"id": "concept_2", "name": "Core Principles", "description": "Fundamental principles"},
-                {"id": "concept_3", "name": "Advanced Applications", "description": "Real-world use cases"},
-            ],
-            "relationships": [
-                {"from": "concept_1", "to": "concept_2", "type": "prerequisite"},
-                {"from": "concept_2", "to": "concept_3", "type": "application"},
-            ],
-            "keywords": ["keyword1", "keyword2", "keyword3"],
-        }
-        
+
+    async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: Dict[str, Any]) -> Dict[str, Any]:
+        target_audience = context.get("target_audience", "general")
+        combined_text = "\n\n".join(chunk_texts[:5])
+
+        prompt = f"""You are an expert educational content analyst. Your task is to extract key concepts and their relationships from the following document for a {target_audience} audience.
+
+DOCUMENT:
+{combined_text}
+
+Identify:
+1. Main concepts (3-5 key ideas)
+2. Relationships between concepts (prerequisite, application, example, etc.)
+3. Important keywords and terminology
+
+Respond in JSON format:
+{{
+  "main_concepts": [
+    {{"id": "concept_1", "name": "Concept Name", "description": "Brief description"}}
+  ],
+  "relationships": [
+    {{"from": "concept_1", "to": "concept_2", "type": "prerequisite"}}
+  ],
+  "keywords": ["keyword1", "keyword2"]
+}}"""
+
+        provider = get_ai_provider()
+        response = await provider.chat([{"role": "user", "content": prompt}])
+
+        try:
+            result = json.loads(response)
+        except json.JSONDecodeError:
+            result = {
+                "main_concepts": [{"id": "concept_1", "name": "Analysis Pending", "description": response[:200]}],
+                "relationships": [],
+                "keywords": ["pending"],
+            }
+
+        concepts = result.get("main_concepts", [])
+        relationships = result.get("relationships", [])
+
         return {
-            "concepts": concepts,
+            "concepts": result,
             "graph": {
-                "nodes": concepts["main_concepts"],
-                "edges": concepts["relationships"],
+                "nodes": concepts,
+                "edges": relationships,
             },
-            "confidence": 0.92,
-            "tokens_used": 150,
+            "confidence": 0.85,
+            "tokens_used": len(combined_text) // 4,
         }
-    
-    async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID]) -> bool:
-        """Basic validation: document must have at least one chunk."""
-        return len(chunk_ids) > 0
+
+    async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str]) -> bool:
+        return len(chunk_texts) > 0 and any(len(t.strip()) > 10 for t in chunk_texts)

@@ -1,32 +1,31 @@
 """
 Quiz Generator Agent: Generates assessment questions from document content.
-
-This agent creates multiple-choice, short-answer, and scenario-based questions.
 """
 
+import json
 import uuid
 from typing import Any, Dict
+from shared.ai.base import get_ai_provider
 from .base import BaseAgent
+
 
 class QuizGeneratorAgent(BaseAgent):
     name = "quiz_generator"
     description = "Generates assessment questions from the document content"
-    
+
     async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: Dict[str, Any]) -> Dict[str, Any]:
         """
         Generate assessment questions using LLM.
-        
+
         Args:
             document_id: The UUID of the document being analyzed.
             chunk_ids: List of UUIDs of chunks to process.
             chunk_texts: List of actual chunk text content.
             context: Additional context including target_audience.
         """
-        from shared.ai.base import get_ai_provider
-        
         target_audience = context.get("target_audience", "general")
         combined_text = "\n\n".join(chunk_texts[:5])
-        
+
         prompt = f"""You are an expert educational assessment designer. Your task is to generate quiz questions from the following document for a {target_audience} audience.
 
 DOCUMENT:
@@ -56,11 +55,10 @@ Respond in JSON format:
 
         provider = get_ai_provider()
         response = await provider.chat([{"role": "user", "content": prompt}])
-        
-        import json
+
         try:
             result = json.loads(response)
-        except:
+        except json.JSONDecodeError:
             result = {
                 "questions": [{
                     "id": "q1",
@@ -73,9 +71,9 @@ Respond in JSON format:
                     "points": 10,
                 }]
             }
-        
+
         questions = result.get("questions", [])
-        
+
         return {
             "questions": questions,
             "total_questions": len(questions),
@@ -87,7 +85,7 @@ Respond in JSON format:
             },
             "tokens_used": len(combined_text) // 4,
         }
-    
+
     async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str]) -> bool:
         """Basic validation: document must have sufficient content for quiz generation."""
         if len(chunk_texts) == 0:

@@ -32,6 +32,10 @@ class OpenAIProvider(AIProvider):
         self._api_base = api_base.rstrip("/")
         self._chat_model = chat_model or os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini")
 
+    @property
+    def model_name(self) -> str:
+        return self._chat_model
+
     async def embed(self, texts: List[str]) -> List[EmbeddingResult]:
         if not texts:
             return []

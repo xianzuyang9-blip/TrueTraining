@@ -17,6 +17,11 @@ class EmbeddingResult(BaseModel):
 class AIProvider(ABC):
     name: str
 
+    @property
+    @abstractmethod
+    def model_name(self) -> str:
+        ...
+
     @abstractmethod
     async def embed(self, texts: List[str]) -> List[EmbeddingResult]:
         ...

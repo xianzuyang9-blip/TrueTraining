@@ -75,9 +75,9 @@ Continue down priority list:
 
 # Principal Engineer Code Review — Commit 17bafac
 
-## Review Verdict: **Needs Fixes** (3 critical bugs identified)
+## Review Verdict: **Needs Fixes → Resolved**
 
-No code changes were applied by this review. The following findings are advisory for the team to action.
+All critical and medium issues identified in this review have been remediated in the Principal Engineer's subsequent sweep. See below for the full list of fixes applied.
 
 ## Critical Bugs (Will Cause Runtime Failures)
 

@@ -6,9 +6,8 @@ and return structured output. They are orchestrated by the Analysis Engine.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict
+from typing import Any
 import uuid
-from datetime import datetime
 
 class BaseAgent(ABC):
     """Abstract base class for all analysis agents."""
@@ -17,7 +16,7 @@ class BaseAgent(ABC):
     description: str = "Base agent"
     
     @abstractmethod
-    async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: Dict[str, Any]) -> Dict[str, Any]:
+    async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: dict[str, Any]) -> dict[str, Any]:
         """
         Execute the agent's logic.
         

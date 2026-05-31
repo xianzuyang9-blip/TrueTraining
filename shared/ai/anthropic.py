@@ -33,6 +33,10 @@ class AnthropicProvider(AIProvider):
         self._embedding_model = os.getenv("OPENAI_EMBEDDING_MODEL", _DEFAULT_EMBEDDING_MODEL)
         self._dimensions = _DEFAULT_DIMENSIONS
 
+    @property
+    def model_name(self) -> str:
+        return self._chat_model
+
     async def embed(self, texts: List[str]) -> List[EmbeddingResult]:
         if not texts:
             return []

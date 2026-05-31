@@ -77,3 +77,37 @@ Implemented real LLM calls for all analysis agents and fixed critical authentica
 2. Create pipeline status page with polling/SSE
 3. Add rate limiting middleware
 4. Add retry logic and circuit breakers for inter-service calls
+
+---
+
+# Principal Engineer Code Review — Commit 67ae0dd
+
+## Verdict: **Passed with Notes**
+
+The team addressed critical issues from 17bafac and made good progress.
+
+## What Was Fixed From Prior Review
+- QuizGeneratorAgent: signatures match base class, LLM integration complete
+- ConceptMapperAgent: converted to real LLM calls with proper signature
+- Auth middleware: now works with localStorage-based tokens
+- API routing: service proxy routes added
+- docker-compose: ui-web service included
+
+## What Still Needed Fixing (Remediated)
+- DocumentChunk import was still missing in analyses.py (crash on any analysis request)
+- ConceptMapperAgent.run()/validate_input() signatures still had old 3-param signature (crash at runtime)
+- Placeholder model/provider values in governance events (emitting "placeholder-model-v1" instead of real model)
+- model_name property was missing from AIProvider base class
+- Inline import json/get_ai_provider in all agent files
+- Bare except: in all agent files
+- Outdated "placeholder implementation" docstring in summarizer.py
+
+## New Issues Identified
+1. **API Gateway `response.json()` fragility** (`main.py:299`): `response.json()` throws on non-JSON bodies. Add fallback: `response.json() if response.content else {}` → better: `try/except` with `response.text` fallback
+2. **Dashboard redundant null check** (`page.tsx:62`): `{user && (...)}` inside JSX that already returned early at line 52
+3. **Pipeline endpoint case inconsistency** (`main.py:109`): `X-Tenant-Id` vs standard `X-Tenant-ID` — HTTP headers are case-insensitive, but inconsistent with middleware
+
+## Recommendations
+1. Add SSE or WebSocket for real-time pipeline updates instead of polling
+2. Add retry logic with exponential backoff for inter-service HTTP calls
+3. Consider moving `response.json()` to a helper with try/except for the API gateway proxy

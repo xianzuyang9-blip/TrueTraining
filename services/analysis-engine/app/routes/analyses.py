@@ -11,12 +11,14 @@ from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, ConfigDict, Field
 
+from shared.ai.base import get_ai_provider
 from shared.db.session import get_tenant_db
 from shared.middleware.tenant import get_tenant_id
 from shared.events.bus import get_event_bus
 from shared.events.schema import BaseEvent, EventType
 from ..models.analysis import Analysis
 from ..models.agent_turn import AgentTurn
+from ..models.chunk import DocumentChunk
 from ..agents.base import BaseAgent
 from ..agents.summarizer import SummarizerAgent
 from ..agents.quiz_generator import QuizGeneratorAgent
@@ -132,9 +134,10 @@ async def create_analysis(
     analysis_id = uuid.uuid4()
     agents_list = request.agents or ["summarizer"]
 
+    provider = get_ai_provider()
     await db.execute(insert(Analysis).values(
         id=analysis_id, tenant_id=tenant_id, document_id=request.document_id,
-        status="queued", agents_used=agents_list, model="placeholder-model-v1", provider="local",
+        status="queued", agents_used=agents_list, model=provider.model_name, provider=provider.name,
     ))
     await db.flush()
 
@@ -178,7 +181,7 @@ async def create_analysis(
             is_valid = await agent_instance.validate_input(request.document_id, chunk_ids, chunk_texts)
         except Exception as validation_exc:
             logger.error("validate_input raised for agent '%s' analysis %s: %s", agent_name, analysis_id, validation_exc, exc_info=True)
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Agent '{agent_name}' input validation error: {validation_exc}")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Agent '{agent_name}' input validation error: {validation_exc}") from validation_exc
 
         if not is_valid:
             logger.warning("Agent '%s' rejected input for analysis %s — skipping", agent_name, analysis_id)
@@ -198,8 +201,8 @@ async def create_analysis(
             await _publish_governance_event(
                 tenant_id=tenant_id,
                 event_type_str="ai_inference",
-                ai_model="placeholder-model-v1",
-                ai_provider="local",
+                ai_model=provider.model_name,
+                ai_provider=provider.name,
                 outcome={"agent": agent_name, "analysis_id": str(analysis_id), "tokens": tokens_used},
             )
         except Exception as e:
