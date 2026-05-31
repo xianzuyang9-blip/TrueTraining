@@ -6,17 +6,19 @@ the full document-to-training pipeline.
 """
 
 from __future__ import annotations
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Dict, Any
-
 import httpx
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from shared.middleware.rate_limit import setup_rate_limiting
 from shared.middleware.tenant import TenantMiddleware
+from shared.http import ResilientHttpClient, CircuitBreakerError
+from typing import Optional
 
 _log_level = os.getenv("LOG_LEVEL", "INFO")
 logging.basicConfig(
@@ -44,10 +46,22 @@ SERVICES = {
 _raw_origins = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:8080")
 ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
+_http_client: Optional[ResilientHttpClient] = None
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _http_client
     logger.info("%s starting up", os.getenv("SERVICE_NAME"))
+    _http_client = ResilientHttpClient(
+        max_retries=3,
+        base_delay=1.0,
+        max_delay=30.0,
+        circuit_breaker_threshold=5,
+        circuit_breaker_timeout=60.0,
+    )
     yield
+    if _http_client:
+        await _http_client.close()
     logger.info("%s shut down", os.getenv("SERVICE_NAME"))
 
 app = FastAPI(
@@ -57,12 +71,13 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,  # fix: was ["*"] — invalid with allow_credentials=True
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 app.add_middleware(TenantMiddleware)
+setup_rate_limiting(app)
 
 # =============================================================
 # Health Check
@@ -106,100 +121,61 @@ async def ingest_and_generate_pipeline(
     if not document_id:
         raise HTTPException(status_code=400, detail="document_id is required")
 
-    tenant_id = request.headers.get("X-Tenant-Id")
-    headers = {"X-Tenant-Id": tenant_id} if tenant_id else {}
+    tenant_id = request.headers.get("X-Tenant-ID")
+    headers = {"X-Tenant-ID": tenant_id} if tenant_id else {}
 
-    # Step 1: Trigger Analysis
-    logger.info("Step 1: Triggering analysis for document %s", document_id)
-    async with httpx.AsyncClient() as client:
-        analysis_response = await client.post(
-            f"{SERVICES['analysis']}/analyses",
-            json={
-                "document_id": document_id,
-                "agents": ["summarizer", "concept_mapper", "quiz_generator"],
-                "target_audience": target_audience,
-            },
-            headers=headers,
-        )
+    async def _call_service(url: str, json_body: dict, step_name: str) -> dict:
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=120.0) as client:
+                    resp = await client.post(url, json=json_body, headers=headers)
+                if resp.status_code == 201:
+                    return resp.json()
+                text = await resp.aread()
+                logger.warning("%s returned %d (attempt %d): %s", step_name, resp.status_code, attempt + 1, text[:200])
+            except (httpx.HTTPError, asyncio.TimeoutError) as e:
+                logger.warning("%s failed (attempt %d): %s", step_name, attempt + 1, e)
+            if attempt < 2:
+                await asyncio.sleep(2 ** attempt)
+        raise HTTPException(status_code=502, detail=f"{step_name} failed after 3 retries")
 
-    if analysis_response.status_code != 201:
-        raise HTTPException(status_code=502, detail=f"Analysis failed: {analysis_response.text}")
-
-    analysis_data = analysis_response.json()
+    analysis_data = await _call_service(
+        f"{SERVICES['analysis']}/analyses",
+        {"document_id": document_id, "agents": ["summarizer", "concept_mapper", "quiz_generator"], "target_audience": target_audience},
+        "Analysis",
+    )
     analysis_id = analysis_data["id"]
     logger.info("Analysis completed: %s", analysis_id)
 
-    # Step 2: Generate Curriculum
-    logger.info("Step 2: Generating curriculum from analysis %s", analysis_id)
-    async with httpx.AsyncClient() as client:
-        curriculum_response = await client.post(
-            f"{SERVICES['curriculum']}/curricula",
-            json={
-                "source_analysis_id": analysis_id,
-                "target_audience": target_audience,
-                "duration_hours": duration_hours,
-            },
-            headers=headers,
-        )
-
-    if curriculum_response.status_code != 201:
-        raise HTTPException(status_code=502, detail=f"Curriculum generation failed: {curriculum_response.text}")
-
-    curriculum_data = curriculum_response.json()
+    curriculum_data = await _call_service(
+        f"{SERVICES['curriculum']}/curricula",
+        {"source_analysis_id": analysis_id, "target_audience": target_audience, "duration_hours": duration_hours},
+        "Curriculum generation",
+    )
     curriculum_id = curriculum_data["id"]
     logger.info("Curriculum generated: %s", curriculum_id)
 
-    # Step 3: Generate Lessons
-    logger.info("Step 3: Generating lessons from curriculum %s", curriculum_id)
-    async with httpx.AsyncClient() as client:
-        lessons_response = await client.post(
-            f"{SERVICES['pedagogy']}/lessons",
-            json={"curriculum_id": curriculum_id},
-            headers=headers,
-        )
-
-    if lessons_response.status_code != 201:
-        raise HTTPException(status_code=502, detail=f"Lesson generation failed: {lessons_response.text}")
-
-    lessons_data = lessons_response.json()
+    lessons_data = await _call_service(
+        f"{SERVICES['pedagogy']}/lessons",
+        {"curriculum_id": curriculum_id},
+        "Lesson generation",
+    )
     lesson_set_id = lessons_data["id"]
     logger.info("Lessons generated: %s", lesson_set_id)
 
-    # Step 4: Generate Quizzes
-    logger.info("Step 4: Generating quizzes from lessons %s", lesson_set_id)
-    async with httpx.AsyncClient() as client:
-        quizzes_response = await client.post(
-            f"{SERVICES['quiz']}/quizzes",
-            json={"lesson_set_id": lesson_set_id},
-            headers=headers,
-        )
-
-    if quizzes_response.status_code != 201:
-        raise HTTPException(status_code=502, detail=f"Quiz generation failed: {quizzes_response.text}")
-
-    quizzes_data = quizzes_response.json()
+    quizzes_data = await _call_service(
+        f"{SERVICES['quiz']}/quizzes",
+        {"lesson_set_id": lesson_set_id},
+        "Quiz generation",
+    )
     quiz_set_id = quizzes_data["id"]
     logger.info("Quizzes generated: %s", quiz_set_id)
 
-    # Step 5: Assemble Training Package
-    logger.info("Step 5: Assembling training package")
-    async with httpx.AsyncClient() as client:
-        package_response = await client.post(
-            f"{SERVICES['renderer']}/packages",
-            json={
-                "curriculum_id": curriculum_id,
-                "lesson_set_id": lesson_set_id,
-                "quiz_set_id": quiz_set_id,
-                "source_document": f"document-{document_id}",
-                "format": "json",
-            },
-            headers=headers,  # fix: was missing — X-Tenant-Id was dropped on renderer call
-        )
-
-    if package_response.status_code != 201:
-        raise HTTPException(status_code=502, detail=f"Package assembly failed: {package_response.text}")
-
-    package_data = package_response.json()
+    package_data = await _call_service(
+        f"{SERVICES['renderer']}/packages",
+        {"curriculum_id": curriculum_id, "lesson_set_id": lesson_set_id, "quiz_set_id": quiz_set_id, "source_document": f"document-{document_id}", "format": "json"},
+        "Package assembly",
+    )
     package_id = package_data["id"]
     logger.info("Training package assembled: %s", package_id)
 
@@ -279,26 +255,31 @@ async def proxy_renderer(request: Request, path: str):
     return await _proxy_request(request, SERVICES["renderer"], path)
 
 async def _proxy_request(request: Request, service_url: str, path: str):
-    """Proxy request to backend service, forwarding all original headers."""
-    async with httpx.AsyncClient() as client:
-        url = f"{service_url}/{path}"
-        headers = {
-            key: value
-            for key, value in request.headers.items()
-            if key.lower() not in ["host", "content-length"]
-        }
-        try:
-            response = await client.request(
-                method=request.method,
-                url=url,
-                headers=headers,
-                content=await request.body(),
-                params=request.query_params,
-            )
-            return JSONResponse(
-                status_code=response.status_code,
-                content=response.json() if response.content else {},
-                headers=dict(response.headers),
-            )
-        except httpx.HTTPError as e:
-            raise HTTPException(status_code=502, detail=f"Service unavailable: {str(e)}")
+    """Proxy request to backend service with retry logic and circuit breaker."""
+    if not _http_client:
+        raise HTTPException(status_code=503, detail="Service unavailable")
+    
+    url = f"{service_url}/{path}"
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in ["host", "content-length"]
+    }
+    try:
+        response = await _http_client.request(
+            method=request.method,
+            url=url,
+            headers=headers,
+            content=await request.body(),
+            params=request.query_params,
+        )
+        return JSONResponse(
+            status_code=response.status_code,
+            content=response.json() if response.content else {},
+            headers=dict(response.headers),
+        )
+    except CircuitBreakerError as e:
+        logger.warning("Circuit breaker open for service %s: %s", service_url, e)
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable (circuit breaker open)")
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"Service unavailable: {str(e)}")

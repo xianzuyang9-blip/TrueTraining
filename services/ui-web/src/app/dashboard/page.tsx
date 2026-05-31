@@ -58,9 +58,7 @@ export default function DashboardPage() {
       <header className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
         <h1 className="text-xl font-bold text-gray-900">TrueTraining</h1>
         <div className="flex items-center gap-4">
-          {user && (
-            <span className="text-sm text-gray-600">{user.email}</span>
-          )}
+          <span className="text-sm text-gray-600">{user.email}</span>
           <button
             onClick={handleLogout}
             className="text-sm text-red-600 hover:text-red-700 font-medium"

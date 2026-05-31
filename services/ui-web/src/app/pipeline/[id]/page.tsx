@@ -33,6 +33,7 @@ export default function PipelineStatusPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pollCount, setPollCount] = useState(0);
+  const [secondsUntilNextPoll, setSecondsUntilNextPoll] = useState(0);
 
   const MAX_POLLS = 60;
   const POLL_INTERVAL = 3000;
@@ -57,12 +58,20 @@ export default function PipelineStatusPage() {
       return;
     }
 
+    setSecondsUntilNextPoll(Math.floor(POLL_INTERVAL / 1000));
+    const countdown = setInterval(() => {
+      setSecondsUntilNextPoll(prev => Math.max(0, prev - 1));
+    }, 1000);
+
     const timer = setTimeout(() => {
       pollStatus();
       setPollCount(p => p + 1);
     }, POLL_INTERVAL);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(countdown);
+    };
   }, [pipeline, pollCount]);
 
   async function startPipeline() {
@@ -89,6 +98,7 @@ export default function PipelineStatusPage() {
 
       const data = await res.json();
       setPipeline(data);
+      await new Promise(r => setTimeout(r, 2000));
       await fetchAnalysis(data.analysis_id, token!);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to start pipeline');
@@ -202,7 +212,7 @@ export default function PipelineStatusPage() {
           </p>
           {pollCount < MAX_POLLS && pipeline?.status !== 'completed' && (
             <p className="text-sm text-blue-600 mt-2">
-              Updating in {Math.round((POLL_INTERVAL - (Date.now() % POLL_INTERVAL)) / 1000)}s...
+              Updating in {secondsUntilNextPoll}s...
             </p>
           )}
         </div>
