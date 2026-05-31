@@ -11,9 +11,35 @@ export default function UploadPage() {
   const [success, setSuccess] = useState(false);
   const [documentId, setDocumentId] = useState<string | null>(null);
 
+  const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB
+  const ALLOWED_TYPES = [
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'text/plain',
+    'text/markdown',
+    'text/csv',
+  ];
+
   function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     if (e.target.files && e.target.files[0]) {
-      setFile(e.target.files[0]);
+      const selectedFile = e.target.files[0];
+      
+      if (selectedFile.size > MAX_FILE_SIZE) {
+        setError(`File size exceeds 20MB limit (${(selectedFile.size / 1024 / 1024).toFixed(2)}MB)`);
+        e.target.value = '';
+        setFile(null);
+        return;
+      }
+
+      if (!ALLOWED_TYPES.includes(selectedFile.type)) {
+        setError(`Unsupported file type: ${selectedFile.type}. Allowed: PDF, DOC, DOCX, TXT, MD, CSV`);
+        e.target.value = '';
+        setFile(null);
+        return;
+      }
+
+      setFile(selectedFile);
       setError('');
     }
   }

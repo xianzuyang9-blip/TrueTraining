@@ -165,7 +165,43 @@ async def list_chunks(
         .order_by(DocumentChunk.chunk_index)
         .limit(limit).offset(offset)
     )
-    return result.scalars().all()
+    chunks = result.scalars().all()
+    
+    return chunks
+
+
+@router.get("/documents/{doc_id}/chunks/paginated", tags=["documents"])
+async def list_chunks_paginated(
+    doc_id: uuid.UUID,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
+    db: AsyncSession = Depends(get_tenant_db),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
+    """Paginated list of chunks with total count."""
+    offset = (page - 1) * page_size
+    
+    chunks_result = await db.execute(
+        select(DocumentChunk)
+        .where(DocumentChunk.document_id == doc_id)
+        .order_by(DocumentChunk.chunk_index)
+        .limit(page_size).offset(offset)
+    )
+    chunks = chunks_result.scalars().all()
+    
+    total_result = await db.execute(
+        select(sa_func.count(DocumentChunk.id))
+        .where(DocumentChunk.document_id == doc_id)
+    )
+    total = total_result.scalar()
+    
+    return {
+        "items": chunks,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": (total + page_size - 1) // page_size if total > 0 else 0,
+    }
 
 @router.get("/documents/{doc_id}/download", tags=["documents"])
 async def download_document(
