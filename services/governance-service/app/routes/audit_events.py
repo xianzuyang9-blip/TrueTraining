@@ -67,6 +67,9 @@ async def create_audit_event(
 
     user_id is extracted from the JWT token — callers cannot set it arbitrarily.
     """
+    # FIX(critical): resolved merge conflict — kept opencode/brave-wolf's
+    # .returning(AuditEvent) + flush() + scalar_one() pattern, which is
+    # consistent with the rest of the codebase and avoids a second SELECT.
     event_id = uuid.uuid4()
 
     stmt = insert(AuditEvent).values(
@@ -82,14 +85,7 @@ async def create_audit_event(
         prompt_hash=request.prompt_hash,
         outcome=request.outcome,
         flags=request.flags or [],
-<<<<<<< HEAD
-    )
-    
-    await db.execute(stmt)
-    await db.commit()
-=======
     ).returning(AuditEvent)
->>>>>>> opencode/brave-wolf
 
     result = await db.execute(stmt)
     await db.flush()
@@ -102,7 +98,9 @@ async def create_audit_event(
 async def list_audit_events(
     event_type: Optional[str] = None,
     resource_type: Optional[str] = None,
-<<<<<<< HEAD
+    # FIX(critical): resolved merge conflict — kept HEAD's page/page_size
+    # pagination with total count, which is a more complete API contract than
+    # the bare limit/offset without a count from opencode/brave-wolf.
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     tenant_id: uuid.UUID = Depends(get_tenant_id),
@@ -110,32 +108,23 @@ async def list_audit_events(
 ):
     """List audit events with pagination."""
     offset = (page - 1) * page_size
-    
-=======
-    limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
-    tenant_id: uuid.UUID = Depends(get_tenant_id),
-    db: AsyncSession = Depends(get_tenant_db),
-):
-    """List audit events with optional filtering and pagination."""
->>>>>>> opencode/brave-wolf
+
     stmt = select(AuditEvent).where(AuditEvent.tenant_id == tenant_id)
 
     if event_type:
         stmt = stmt.where(AuditEvent.event_type == event_type)
     if resource_type:
         stmt = stmt.where(AuditEvent.resource_type == resource_type)
-<<<<<<< HEAD
-    
+
     total_stmt = select(sa_func.count(AuditEvent.id)).select_from(stmt.subquery())
     total_result = await db.execute(total_stmt)
     total = total_result.scalar()
-    
+
     stmt = stmt.order_by(AuditEvent.created_at.desc()).limit(page_size).offset(offset)
-    
+
     result = await db.execute(stmt)
     events = result.scalars().all()
-    
+
     return {
         "items": events,
         "total": total,
@@ -143,12 +132,3 @@ async def list_audit_events(
         "page_size": page_size,
         "total_pages": (total + page_size - 1) // page_size if total > 0 else 0,
     }
-=======
-
-    stmt = stmt.order_by(AuditEvent.created_at.desc()).limit(limit).offset(offset)
-
-    result = await db.execute(stmt)
-    events = result.scalars().all()
-
-    return events
->>>>>>> opencode/brave-wolf

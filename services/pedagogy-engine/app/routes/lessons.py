@@ -63,7 +63,7 @@ async def create_lessons(
 ):
     """
     Generate lessons for a curriculum or specific modules.
-    
+
     This endpoint:
     1. Validates the curriculum exists.
     2. Creates a LessonSet record with "queued" status.
@@ -79,11 +79,11 @@ async def create_lessons(
     )
     await db.execute(stmt)
     await db.commit()
-    
+
     # In production: Trigger async job to generate lessons
     # For now, we'll generate placeholder lessons synchronously
     lessons_count = await _generate_lessons(lesson_set_id, tenant_id, request.curriculum_id, request.module_ids, db)
-    
+
     return LessonSetCreateResponse(
         id=lesson_set_id,
         curriculum_id=request.curriculum_id,
@@ -100,17 +100,16 @@ async def _generate_lessons(
 ) -> int:
     """
     Placeholder lesson generation logic.
-    
+
     In production:
     1. Fetch curriculum modules from Curriculum Engine.
     2. Use LLM to generate lesson content (explanations, examples, key points).
     3. Adjust complexity based on target audience.
     4. Store lessons in database.
     """
-    # Placeholder: Generate one lesson per module (3 lessons total)
     sample_lessons = [
         {
-            "module_id": uuid.uuid4(),  # Placeholder module ID
+            "module_id": uuid.uuid4(),
             "title": "Introduction to the Topic",
             "content": {
                 "explanation": "This lesson introduces the fundamental concepts of the topic. We will explore the key terminology and scope.",
@@ -164,8 +163,7 @@ async def _generate_lessons(
             "estimated_read_time_minutes": 12,
         },
     ]
-    
-    # Insert lessons
+
     for lesson_data in sample_lessons:
         lesson_id = uuid.uuid4()
         stmt = insert(Lesson).values(
@@ -178,16 +176,16 @@ async def _generate_lessons(
             estimated_read_time_minutes=lesson_data["estimated_read_time_minutes"],
         )
         await db.execute(stmt)
-    
-    # Update lesson set status to "completed"
+
     await db.execute(
         update(LessonSet)
         .where(LessonSet.id == lesson_set_id)
         .values(status="completed")
     )
     await db.commit()
-    
+
     return len(sample_lessons)
+
 
 @router.get("/lessons/{lesson_set_id}", response_model=LessonSetOut, tags=["lessons"])
 async def get_lesson_set(
@@ -196,21 +194,25 @@ async def get_lesson_set(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated lessons for a curriculum."""
-    # Fetch lesson set
-    result = await db.execute(select(LessonSet).where(LessonSet.id == lesson_set_id))
+    # FIX(high): previously queried by lesson_set_id alone — tenant A could
+    # read tenant B's lesson sets. Now scoped to the caller's tenant_id.
+    result = await db.execute(
+        select(LessonSet).where(
+            LessonSet.id == lesson_set_id,
+            LessonSet.tenant_id == tenant_id,
+        )
+    )
     lesson_set = result.scalar_one_or_none()
     if not lesson_set:
         raise HTTPException(status_code=404, detail="Lesson set not found")
-    
-    # Fetch lessons
+
     lessons_result = await db.execute(
         select(Lesson)
         .where(Lesson.lesson_set_id == lesson_set_id)
         .order_by(Lesson.created_at)
     )
     lessons = lessons_result.scalars().all()
-    
-    # Build response
+
     return LessonSetOut(
         id=lesson_set.id,
         tenant_id=lesson_set.tenant_id,

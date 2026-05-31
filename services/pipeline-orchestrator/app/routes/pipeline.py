@@ -97,14 +97,28 @@ async def run_pipeline(
 @router.get("/pipeline/runs/{pipeline_id}/provenance", response_model=ProvenanceChainResponse, tags=["pipeline"])
 async def get_provenance_chain(
     pipeline_id: uuid.UUID,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """
     Retrieve the complete provenance chain for a pipeline run.
 
     This shows the complete source-to-artifact chain:
-    Document → Analysis → Curriculum → Lessons → Quizzes → Package
+    Document -> Analysis -> Curriculum -> Lessons -> Quizzes -> Package
     """
+    # FIX(high): previously fetched chain without verifying the pipeline_id
+    # belongs to the caller's tenant — any authenticated user could read any
+    # tenant's provenance chain. Now gates on tenant ownership first.
+    from sqlalchemy import select as sa_select
+    ownership = await db.execute(
+        sa_select(PipelineRun.id).where(
+            PipelineRun.id == pipeline_id,
+            PipelineRun.tenant_id == tenant_id,
+        )
+    )
+    if ownership.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Pipeline run not found")
+
     chain = await ProvenanceTracker.get_chain_db(db, pipeline_id)
 
     return ProvenanceChainResponse(
@@ -126,13 +140,19 @@ async def get_provenance_chain(
 @router.get("/pipeline/runs/{pipeline_id}/status", tags=["pipeline"])
 async def get_pipeline_status(
     pipeline_id: uuid.UUID,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the current status of a pipeline run."""
     from sqlalchemy import select
     from ..models.pipeline import PipelineRun as PR
 
-    stmt = select(PR).where(PR.id == pipeline_id)
+    # FIX(high): previously queried by pipeline_id alone — tenant A could read
+    # tenant B's pipeline run status. Now scoped to the caller's tenant_id.
+    stmt = select(PR).where(
+        PR.id == pipeline_id,
+        PR.tenant_id == tenant_id,
+    )
     result = await db.execute(stmt)
     run = result.scalar_one_or_none()
 

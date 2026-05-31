@@ -75,13 +75,12 @@ async def create_quizzes(
 ):
     """
     Generate quizzes for a lesson set.
-    
+
     This endpoint:
     1. Validates the lesson set exists.
     2. Creates a QuizSet record with "queued" status.
     3. In production, would trigger an async job to generate questions.
     """
-    # Create QuizSet record
     quiz_set_id = uuid.uuid4()
     stmt = insert(QuizSet).values(
         id=quiz_set_id,
@@ -91,11 +90,9 @@ async def create_quizzes(
     )
     await db.execute(stmt)
     await db.commit()
-    
-    # In production: Trigger async job to generate questions
-    # For now, we'll generate placeholder quizzes synchronously
+
     questions_count = await _generate_quizzes(quiz_set_id, tenant_id, request.lesson_set_id, request.question_types, db)
-    
+
     return QuizSetCreateResponse(
         id=quiz_set_id,
         lesson_set_id=request.lesson_set_id,
@@ -112,17 +109,16 @@ async def _generate_quizzes(
 ) -> int:
     """
     Placeholder quiz generation logic.
-    
+
     In production:
     1. Fetch lesson content from Pedagogy Engine.
     2. Use LLM to generate questions aligned with learning objectives.
     3. Ensure difficulty calibration and variety.
     4. Store questions in database.
     """
-    # Placeholder: Generate one quiz per module (3 quizzes total)
     sample_quizzes = [
         {
-            "module_id": uuid.uuid4(),  # Placeholder module ID
+            "module_id": uuid.uuid4(),
             "questions": [
                 {
                     "id": uuid.uuid4(),
@@ -187,13 +183,12 @@ async def _generate_quizzes(
             ],
         },
     ]
-    
-    # Insert quizzes
+
     total_questions = 0
     for quiz_data in sample_quizzes:
         quiz_id = uuid.uuid4()
         total_points = sum(q["points"] for q in quiz_data["questions"])
-        
+
         stmt = insert(Quiz).values(
             id=quiz_id,
             quiz_set_id=quiz_set_id,
@@ -205,16 +200,16 @@ async def _generate_quizzes(
         )
         await db.execute(stmt)
         total_questions += len(quiz_data["questions"])
-    
-    # Update quiz set status to "completed"
+
     await db.execute(
         update(QuizSet)
         .where(QuizSet.id == quiz_set_id)
         .values(status="completed")
     )
     await db.commit()
-    
+
     return total_questions
+
 
 @router.get("/quizzes/{quiz_set_id}", response_model=QuizSetOut, tags=["quizzes"])
 async def get_quiz_set(
@@ -223,21 +218,25 @@ async def get_quiz_set(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated quizzes for a lesson set."""
-    # Fetch quiz set
-    result = await db.execute(select(QuizSet).where(QuizSet.id == quiz_set_id))
+    # FIX(high): previously queried by quiz_set_id alone — tenant A could
+    # read tenant B's quiz sets. Now scoped to the caller's tenant_id.
+    result = await db.execute(
+        select(QuizSet).where(
+            QuizSet.id == quiz_set_id,
+            QuizSet.tenant_id == tenant_id,
+        )
+    )
     quiz_set = result.scalar_one_or_none()
     if not quiz_set:
         raise HTTPException(status_code=404, detail="Quiz set not found")
-    
-    # Fetch quizzes
+
     quizzes_result = await db.execute(
         select(Quiz)
         .where(Quiz.quiz_set_id == quiz_set_id)
         .order_by(Quiz.created_at)
     )
     quizzes = quizzes_result.scalars().all()
-    
-    # Build response
+
     return QuizSetOut(
         id=quiz_set.id,
         tenant_id=quiz_set.tenant_id,

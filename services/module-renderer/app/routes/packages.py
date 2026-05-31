@@ -6,6 +6,7 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, ConfigDict, Field
@@ -60,13 +61,12 @@ async def create_package(
 ):
     """
     Generate a training package from curriculum, lessons, and quizzes.
-    
+
     This endpoint:
     1. Validates all input resources exist.
     2. Creates a TrainingPackage record with "queued" status.
     3. In production, would trigger an async job to assemble the package.
     """
-    # Create TrainingPackage record
     package_id = uuid.uuid4()
     package_data = _assemble_package_data(
         request.curriculum_id,
@@ -74,8 +74,8 @@ async def create_package(
         request.quiz_set_id,
         request.source_document,
     )
-    package_size = len(str(package_data))  # Approximate size
-    
+    package_size = len(str(package_data))
+
     stmt = insert(TrainingPackage).values(
         id=package_id,
         tenant_id=tenant_id,
@@ -90,16 +90,14 @@ async def create_package(
     )
     await db.execute(stmt)
     await db.commit()
-    
-    # In production: Trigger async job to finalize package
-    # For now, we'll mark it as completed immediately
+
     await db.execute(
         update(TrainingPackage)
         .where(TrainingPackage.id == package_id)
         .values(status="completed")
     )
     await db.commit()
-    
+
     return PackageCreateResponse(
         id=package_id,
         curriculum_id=request.curriculum_id,
@@ -115,7 +113,7 @@ def _assemble_package_data(
 ) -> dict:
     """
     Assemble the Republic Format package data.
-    
+
     In production:
     1. Fetch curriculum from Curriculum Engine.
     2. Fetch lessons from Pedagogy Engine.
@@ -124,7 +122,6 @@ def _assemble_package_data(
     5. Generate flow graph and metadata.
     6. Add audit trail.
     """
-    # Placeholder: Return a minimal Republic Format structure
     return {
         "curriculum_id": str(curriculum_id),
         "tenant_id": "placeholder-tenant-id",
@@ -169,6 +166,7 @@ def _assemble_package_data(
         ],
     }
 
+
 @router.get("/packages/{package_id}", response_model=PackageOut, tags=["packages"])
 async def get_package(
     package_id: uuid.UUID,
@@ -176,7 +174,14 @@ async def get_package(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated training package metadata."""
-    result = await db.execute(select(TrainingPackage).where(TrainingPackage.id == package_id))
+    # FIX(high): previously queried by package_id alone — tenant A could read
+    # tenant B's package metadata. Now scoped to the caller's tenant_id.
+    result = await db.execute(
+        select(TrainingPackage).where(
+            TrainingPackage.id == package_id,
+            TrainingPackage.tenant_id == tenant_id,
+        )
+    )
     package = result.scalar_one_or_none()
     if not package:
         raise HTTPException(status_code=404, detail="Package not found")
@@ -194,6 +199,7 @@ async def get_package(
         updated_at=package.updated_at.isoformat(),
     )
 
+
 @router.get("/packages/{package_id}/download", tags=["packages"])
 async def download_package(
     package_id: uuid.UUID,
@@ -201,13 +207,18 @@ async def download_package(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Download the complete training package in JSON format."""
-    result = await db.execute(select(TrainingPackage).where(TrainingPackage.id == package_id))
+    # FIX(high): previously queried by package_id alone — tenant A could
+    # download tenant B's training package. Now scoped to the caller's tenant_id.
+    result = await db.execute(
+        select(TrainingPackage).where(
+            TrainingPackage.id == package_id,
+            TrainingPackage.tenant_id == tenant_id,
+        )
+    )
     package = result.scalar_one_or_none()
     if not package:
         raise HTTPException(status_code=404, detail="Package not found")
     if package.status != "completed":
         raise HTTPException(status_code=400, detail="Package is not ready for download")
-    
-    # Return the package data as JSON
-    from fastapi.responses import JSONResponse
+
     return JSONResponse(content=package.package_data)

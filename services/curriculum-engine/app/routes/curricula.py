@@ -70,7 +70,7 @@ async def create_curriculum(
 ):
     """
     Start a new curriculum generation job based on an analysis.
-    
+
     This endpoint:
     1. Validates the source analysis exists.
     2. Creates a Curriculum record with "queued" status.
@@ -78,10 +78,10 @@ async def create_curriculum(
     """
     # In production: Fetch and validate the source analysis from Analysis Engine
     # For now, we assume the analysis exists
-    
+
     # Generate a title based on the analysis ID (placeholder logic)
     title = f"Curriculum for Analysis {request.source_analysis_id}"
-    
+
     # Create Curriculum record
     curriculum_id = uuid.uuid4()
     stmt = insert(Curriculum).values(
@@ -94,11 +94,11 @@ async def create_curriculum(
     )
     await db.execute(stmt)
     await db.commit()
-    
+
     # In production: Trigger async job to generate modules
     # For now, we'll generate a placeholder curriculum synchronously
     await _generate_curriculum_modules(curriculum_id, tenant_id, request.duration_hours, db)
-    
+
     return CurriculumCreateResponse(
         id=curriculum_id,
         source_analysis_id=request.source_analysis_id,
@@ -114,7 +114,7 @@ async def _generate_curriculum_modules(
 ):
     """
     Placeholder curriculum generation logic.
-    
+
     In production:
     1. Fetch analysis results (key concepts, topics) from Analysis Engine.
     2. Use LLM to generate learning objectives and module structure.
@@ -137,7 +137,7 @@ async def _generate_curriculum_modules(
             "description": "Deep dive into fundamental principles.",
             "objectives": ["Explain core principles", "Apply concepts to examples"],
             "difficulty": "intermediate",
-            "prerequisites": [0],  # Depends on module 0 (Introduction)
+            "prerequisites": [0],
             "estimated_duration_minutes": 60,
             "order_index": 2,
         },
@@ -146,12 +146,12 @@ async def _generate_curriculum_modules(
             "description": "Real-world use cases and advanced techniques.",
             "objectives": ["Analyze complex scenarios", "Design solutions using learned concepts"],
             "difficulty": "advanced",
-            "prerequisites": [1],  # Depends on module 1 (Core Concepts)
+            "prerequisites": [1],
             "estimated_duration_minutes": 45,
             "order_index": 3,
         },
     ]
-    
+
     # Adjust duration if target is specified
     if target_duration_hours:
         total_current_minutes = sum(m["estimated_duration_minutes"] for m in sample_modules)
@@ -160,13 +160,11 @@ async def _generate_curriculum_modules(
             scale_factor = target_minutes / total_current_minutes
             for module in sample_modules:
                 module["estimated_duration_minutes"] = int(module["estimated_duration_minutes"] * scale_factor)
-    
+
     # Insert modules
     for idx, module_data in enumerate(sample_modules):
-        # Resolve prerequisite module IDs (placeholder: use order_index as reference)
-        # In production, this would reference actual module IDs
         module_id = uuid.uuid4()
-        
+
         stmt = insert(Module).values(
             id=module_id,
             curriculum_id=curriculum_id,
@@ -180,7 +178,7 @@ async def _generate_curriculum_modules(
             order_index=module_data["order_index"],
         )
         await db.execute(stmt)
-    
+
     # Update curriculum status to "completed"
     await db.execute(
         update(Curriculum)
@@ -189,6 +187,7 @@ async def _generate_curriculum_modules(
     )
     await db.commit()
 
+
 @router.get("/curricula/{curriculum_id}", response_model=CurriculumOut, tags=["curricula"])
 async def get_curriculum(
     curriculum_id: uuid.UUID,
@@ -196,12 +195,18 @@ async def get_curriculum(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated curriculum with all modules."""
-    # Fetch curriculum
-    result = await db.execute(select(Curriculum).where(Curriculum.id == curriculum_id))
+    # FIX(high): previously queried by curriculum_id alone — tenant A could
+    # read tenant B's curriculum. Now scoped to the caller's tenant_id.
+    result = await db.execute(
+        select(Curriculum).where(
+            Curriculum.id == curriculum_id,
+            Curriculum.tenant_id == tenant_id,
+        )
+    )
     curriculum = result.scalar_one_or_none()
     if not curriculum:
         raise HTTPException(status_code=404, detail="Curriculum not found")
-    
+
     # Fetch modules
     modules_result = await db.execute(
         select(Module)
@@ -209,8 +214,7 @@ async def get_curriculum(
         .order_by(Module.order_index)
     )
     modules = modules_result.scalars().all()
-    
-    # Build response
+
     return CurriculumOut(
         id=curriculum.id,
         tenant_id=curriculum.tenant_id,
