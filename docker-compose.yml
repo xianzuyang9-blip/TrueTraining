@@ -96,6 +96,14 @@ services:
     depends_on:
       auth-service:
         condition: service_healthy
+    # FIX: added missing healthcheck so downstream services using
+    # condition: service_healthy on api-gateway can start correctly.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   auth-service:
     build:
@@ -111,12 +119,13 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
       JWT_ALGORITHM: HS256
       JWT_EXPIRE_MINUTES: 60
-depends_on:
+    # FIX: was incorrectly unindented to root level (YAML parse error) and
+    # contained a self-referential auth-service dependency (circular reference).
+    # Both issues are corrected here.
+    depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      auth-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8001/health || exit 1"]
