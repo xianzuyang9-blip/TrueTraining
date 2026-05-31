@@ -15,9 +15,16 @@ class QuizGeneratorAgent(BaseAgent):
     name = "quiz_generator"
     description = "Generates assessment questions from the document content"
 
-    async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: Dict[str, Any]) -> Dict[str, Any]:
+    async def run(
+        self,
+        document_id: uuid.UUID,
+        chunk_ids: list[uuid.UUID],
+        chunk_texts: list[str],
+        context: Dict[str, Any],
+    ) -> Dict[str, Any]:
         target_audience = context.get("target_audience", "general")
-        combined_text = "\n\n".join(chunk_texts[:5])
+        # chunk_texts is already pre-sliced by the orchestrator to max_chunks.
+        combined_text = "\n\n".join(chunk_texts)
 
         prompt = f"""You are an expert educational assessment designer. Your task is to generate quiz questions from the following document for a {target_audience} audience.
 
@@ -52,20 +59,18 @@ Respond in JSON format:
         try:
             result = json.loads(response)
         except json.JSONDecodeError:
-            result = {
-                "questions": [{
-                    "id": "q1",
-                    "type": "mcq",
-                    "question": "Analysis pending - unable to generate questions",
-                    "options": ["Option A", "Option B", "Option C", "Option D"],
-                    "correct_answer": "Option B",
-                    "explanation": response[:200],
-                    "difficulty": "beginner",
-                    "points": 10,
-                }]
-            }
+            # Raise so the orchestrator marks this turn as 'failed' rather than
+            # storing a synthetic placeholder question that a learner might see.
+            raise RuntimeError(
+                f"QuizGeneratorAgent: LLM did not return valid JSON. "
+                f"Raw response (first 200 chars): {response[:200]!r}"
+            )
 
         questions = result.get("questions", [])
+        if not questions:
+            raise RuntimeError(
+                "QuizGeneratorAgent: LLM returned valid JSON but no questions array."
+            )
 
         return {
             "questions": questions,
@@ -76,10 +81,16 @@ Respond in JSON format:
                 "intermediate": sum(1 for q in questions if q.get("difficulty") == "intermediate"),
                 "advanced": sum(1 for q in questions if q.get("difficulty") == "advanced"),
             },
+            "chunks_processed": len(chunk_texts),
             "tokens_used": len(combined_text) // 4,
         }
 
-    async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str]) -> bool:
+    async def validate_input(
+        self,
+        document_id: uuid.UUID,
+        chunk_ids: list[uuid.UUID],
+        chunk_texts: list[str],
+    ) -> bool:
         if len(chunk_texts) == 0:
             return False
         total_chars = sum(len(t) for t in chunk_texts)
