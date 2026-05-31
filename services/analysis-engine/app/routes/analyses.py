@@ -159,10 +159,23 @@ async def create_analysis(
         ))
         await db.flush()
 
-        chunk_ids = [uuid.uuid4()]
+        chunk_result = await db.execute(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == request.document_id)
+            .order_by(DocumentChunk.chunk_index)
+        )
+        chunks = chunk_result.scalars().all()
+        chunk_ids = [c.id for c in chunks]
+        chunk_texts = [c.content for c in chunks]
+
+        if not chunks:
+            logger.warning("No chunks found for document %s, skipping agent %s", request.document_id, agent_name)
+            await db.execute(update(AgentTurn).where(AgentTurn.id == turn_id).values(status="skipped_no_data"))
+            skipped_agents.append(agent_name)
+            continue
 
         try:
-            is_valid = await agent_instance.validate_input(request.document_id, chunk_ids)
+            is_valid = await agent_instance.validate_input(request.document_id, chunk_ids, chunk_texts)
         except Exception as validation_exc:
             logger.error("validate_input raised for agent '%s' analysis %s: %s", agent_name, analysis_id, validation_exc, exc_info=True)
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Agent '{agent_name}' input validation error: {validation_exc}")
@@ -174,7 +187,7 @@ async def create_analysis(
             continue
 
         try:
-            result = await agent_instance.run(request.document_id, chunk_ids, {"tenant_id": tenant_id, "target_audience": request.target_audience})
+            result = await agent_instance.run(request.document_id, chunk_ids, chunk_texts, {"tenant_id": tenant_id, "target_audience": request.target_audience})
             tokens_used = result.get("tokens_used", 0)
             total_tokens += tokens_used
             await db.execute(update(AgentTurn).where(AgentTurn.id == turn_id).values(

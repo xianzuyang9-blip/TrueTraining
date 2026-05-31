@@ -17,13 +17,14 @@ class BaseAgent(ABC):
     description: str = "Base agent"
     
     @abstractmethod
-    async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], context: Dict[str, Any]) -> Dict[str, Any]:
+    async def run(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str], context: Dict[str, Any]) -> Dict[str, Any]:
         """
         Execute the agent's logic.
         
         Args:
             document_id: The UUID of the document being analyzed.
             chunk_ids: List of UUIDs of chunks to process.
+            chunk_texts: List of actual chunk text content.
             context: Additional context (e.g., tenant_id, user preferences).
             
         Returns:
@@ -32,7 +33,7 @@ class BaseAgent(ABC):
         pass
     
     @abstractmethod
-    async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID]) -> bool:
+    async def validate_input(self, document_id: uuid.UUID, chunk_ids: list[uuid.UUID], chunk_texts: list[str]) -> bool:
         """
         Validate that the input is suitable for this agent.
         

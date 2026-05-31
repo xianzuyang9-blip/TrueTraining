@@ -24,11 +24,13 @@ class OpenAIProvider(AIProvider):
         model: Optional[str] = None,
         dimensions: int = _DEFAULT_DIMENSIONS,
         api_base: str = _API_BASE,
+        chat_model: Optional[str] = None,
     ) -> None:
         self._api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         self._model = model or os.getenv("OPENAI_EMBEDDING_MODEL", _DEFAULT_MODEL)
         self._dimensions = dimensions
         self._api_base = api_base.rstrip("/")
+        self._chat_model = chat_model or os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini")
 
     async def embed(self, texts: List[str]) -> List[EmbeddingResult]:
         if not texts:
@@ -71,3 +73,43 @@ class OpenAIProvider(AIProvider):
     async def embed_single(self, text: str) -> EmbeddingResult:
         results = await self.embed([text])
         return results[0]
+
+    async def complete(self, prompt: str, **kwargs) -> str:
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self._chat_model,
+            "messages": [{"role": "user", "content": prompt}],
+            **kwargs
+        }
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(
+                f"{self._api_base}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        return data["choices"][0]["message"]["content"]
+
+    async def chat(self, messages: List[dict], **kwargs) -> str:
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self._chat_model,
+            "messages": messages,
+            **kwargs
+        }
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            resp = await client.post(
+                f"{self._api_base}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        return data["choices"][0]["message"]["content"]

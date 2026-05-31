@@ -25,6 +25,15 @@ class AIProvider(ABC):
     async def embed_single(self, text: str) -> EmbeddingResult:
         ...
 
+    @abstractmethod
+    async def complete(self, prompt: str, **kwargs) -> str:
+        """Text completion for non-chat models"""
+        ...
+
+    @abstractmethod
+    async def chat(self, messages: List[dict], **kwargs) -> str:
+        """Chat completion for conversational models"""
+
 
 _provider_instance: Optional[AIProvider] = None
 
@@ -38,8 +47,11 @@ def get_ai_provider() -> AIProvider:
     if provider_name == "openai":
         from .openai import OpenAIProvider
         _provider_instance = OpenAIProvider()
+    elif provider_name == "anthropic":
+        from .anthropic import AnthropicProvider
+        _provider_instance = AnthropicProvider()
     else:
-        raise ValueError(f"Unknown AI_PROVIDER: {provider_name!r}. Supported: 'openai'")
+        raise ValueError(f"Unknown AI_PROVIDER: {provider_name!r}. Supported: 'openai', 'anthropic'")
 
     return _provider_instance
 

@@ -9,7 +9,8 @@ from celery.exceptions import SoftTimeLimitExceeded
 import logging
 
 from shared.db.session import get_db
-from shared.events.bus import publish_event
+from shared.events.bus import get_event_bus
+from shared.events.schema import BaseEvent, EventType
 from app.processors.document_processor import DocumentProcessor
 from app.db.helpers import (
     update_document_status,
@@ -99,27 +100,33 @@ async def _process_document_in_db(
                 "processed_at": datetime.now(timezone.utc).isoformat(),
             })
 
-            await publish_event(
-                "DOCUMENT_PROCESSED",
-                {
+            bus = get_event_bus()
+            await bus.publish(BaseEvent(
+                event_type=EventType.DOCUMENT_PROCESSED,
+                tenant_id=tenant_uuid,
+                producer_service="ingestion-service",
+                payload={
                     "document_id": str(doc_uuid),
                     "tenant_id": str(tenant_uuid),
                     "chunk_count": len(processed.chunks),
                     "request_id": request_id,
-                }
-            )
+                },
+            ))
 
         except Exception as e:
             await update_document_status(
                 db, doc_uuid, "error", error_message=str(e)
             )
-            await publish_event(
-                "DOCUMENT_PROCESSING_FAILED",
-                {
+            bus = get_event_bus()
+            await bus.publish(BaseEvent(
+                event_type=EventType.DOCUMENT_PROCESSING_FAILED,
+                tenant_id=tenant_uuid,
+                producer_service="ingestion-service",
+                payload={
                     "document_id": str(doc_uuid),
                     "tenant_id": str(tenant_uuid),
                     "error": str(e),
                     "request_id": request_id,
-                }
-            )
+                },
+            ))
             raise

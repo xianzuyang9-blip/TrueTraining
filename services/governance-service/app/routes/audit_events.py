@@ -85,7 +85,7 @@ async def create_audit_event(
     )
     
     await db.execute(stmt)
-    await db.flush()
+    await db.commit()
 
     return AuditEventResponse(
         id=event_id,
