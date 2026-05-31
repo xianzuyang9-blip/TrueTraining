@@ -52,8 +52,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # FIX(low): pinned to a specific release tag instead of :latest so the
-  # model runtime is reproducible and won't silently update across restarts.
   ollama:
     image: ollama/ollama:0.6.8
     <<: *service-defaults
@@ -71,12 +69,10 @@ services:
   # -----------------------------------------------------------
   # PLATFORM SERVICES
   # -----------------------------------------------------------
-  # FIX(low): internal services no longer bind host ports. They are only
-  # reachable within tt-network by service name. This prevents accidental
-  # direct exposure of internal APIs when the stack is run locally.
-  # Only api-gateway (:8000), postgres (:5432), redis (:6379),
-  # ollama (:11434), and ui-web (:3000) retain host-port bindings
-  # as they are intentionally developer-accessible.
+  # Internal services do not bind host ports — only reachable
+  # within tt-network. Only api-gateway (:8000), postgres (:5432),
+  # redis (:6379), ollama (:11434), and ui-web (:3000) are
+  # intentionally developer-accessible via host ports.
 
   api-gateway:
     build:
@@ -101,6 +97,10 @@ services:
       PIPELINE_ORCHESTRATOR_URL: http://pipeline-orchestrator:8011
       LEARNER_PORTAL_URL: http://learner-portal:8013
       PRESENCE_SERVICE_URL: http://presence-service:8012
+      # FIX(medium) D-3: PUBLIC_BASE_URL used to rewrite internal download
+      # URLs in pipeline responses so clients receive a reachable address.
+      # Override with the public hostname in staging/production.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
     depends_on:
       auth-service:
         condition: service_healthy
@@ -151,6 +151,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # FIX(medium) D-1: workspace-service calls auth-service at runtime.
+      auth-service:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8002/health || exit 1"]
       interval: 10s
@@ -182,6 +185,11 @@ services:
         condition: service_healthy
       ollama:
         condition: service_healthy
+      # FIX(medium) D-1: ingestion-service calls auth-service and governance at runtime.
+      auth-service:
+        condition: service_healthy
+      governance-service:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8003/health || exit 1"]
       interval: 10s
@@ -211,6 +219,15 @@ services:
       ollama:
         condition: service_healthy
     command: ["celery", "-A", "celery_worker:celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    # FIX(low) D-2: ingestion-worker had no healthcheck — a crashed worker
+    # was invisible to compose. Celery inspect ping confirms the worker
+    # process is alive and connected to the broker.
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A celery_worker:celery_app inspect ping --destination celery@$$HOSTNAME || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
 
   analysis-engine:
     build:
@@ -263,6 +280,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # FIX(medium) D-1: governance-service calls auth-service at runtime.
+      auth-service:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8005/health || exit 1"]
       interval: 10s
@@ -285,6 +305,9 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      # FIX(medium) D-1: notification-service calls auth-service at runtime.
+      auth-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8006/health || exit 1"]
@@ -310,6 +333,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # FIX(medium) D-1: curriculum-engine calls auth-service and
+      # analysis-engine at runtime.
+      auth-service:
+        condition: service_healthy
+      analysis-engine:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8007/health || exit 1"]
       interval: 10s
@@ -334,6 +363,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # FIX(medium) D-1: pedagogy-engine calls auth-service and
+      # curriculum-engine at runtime.
+      auth-service:
+        condition: service_healthy
+      curriculum-engine:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8008/health || exit 1"]
       interval: 10s
@@ -357,6 +392,12 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      # FIX(medium) D-1: quiz-engine calls auth-service and
+      # pedagogy-engine at runtime.
+      auth-service:
+        condition: service_healthy
+      pedagogy-engine:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8009/health || exit 1"]
@@ -384,6 +425,16 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # FIX(medium) D-1: module-renderer calls auth, curriculum, pedagogy,
+      # and quiz-engine at runtime.
+      auth-service:
+        condition: service_healthy
+      curriculum-engine:
+        condition: service_healthy
+      pedagogy-engine:
+        condition: service_healthy
+      quiz-engine:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8010/health || exit 1"]
       interval: 10s
@@ -408,6 +459,14 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      # FIX(medium) D-1: pipeline-orchestrator calls auth, analysis, and
+      # governance at runtime.
+      auth-service:
+        condition: service_healthy
+      analysis-engine:
+        condition: service_healthy
+      governance-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8011/health || exit 1"]
@@ -445,6 +504,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # FIX(medium) D-1: presence-service calls auth-service at runtime.
+      auth-service:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8012/health || exit 1"]
       interval: 10s
@@ -468,6 +530,12 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      # FIX(medium) D-1: learner-portal calls auth-service and
+      # presence-service at runtime.
+      auth-service:
+        condition: service_healthy
+      presence-service:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8013/health || exit 1"]
