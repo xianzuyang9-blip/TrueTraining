@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .routes.health import router as health_router
 from .routes.analyses import router as analyses_router
+from .routes.sse import stream_pipeline_status
 from shared.lifespan import create_lifespan
 from shared.middleware.tenant import TenantMiddleware
 
@@ -18,3 +19,8 @@ app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credenti
 app.add_middleware(TenantMiddleware)
 app.include_router(health_router)
 app.include_router(analyses_router)
+
+@app.get("/analyses/{analysis_id}/stream", tags=["streaming"])
+async def analysis_stream(analysis_id: uuid.UUID, tenant_id: uuid.UUID = Depends(get_tenant_id), db: AsyncSession = Depends(get_tenant_db)):
+    """Stream real-time analysis status updates via SSE."""
+    return await stream_pipeline_status(analysis_id, tenant_id, db)

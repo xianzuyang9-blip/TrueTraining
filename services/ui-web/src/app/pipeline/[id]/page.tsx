@@ -32,11 +32,7 @@ export default function PipelineStatusPage() {
   const [analysis, setAnalysis] = useState<AnalysisStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [pollCount, setPollCount] = useState(0);
-  const [secondsUntilNextPoll, setSecondsUntilNextPoll] = useState(0);
-
-  const MAX_POLLS = 60;
-  const POLL_INTERVAL = 3000;
+  const [usingSSE, setUsingSSE] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem('access_token');
@@ -49,32 +45,13 @@ export default function PipelineStatusPage() {
   }, [documentId, router]);
 
   useEffect(() => {
-    if (pipeline && pipeline.status === 'completed') {
-      return;
-    }
+    if (!pipeline?.analysis_id) return;
+    if (analysis?.status === 'completed' || analysis?.status === 'failed' || analysis?.status === 'partial') return;
 
-    if (pollCount >= MAX_POLLS) {
-      setError('Pipeline is taking longer than expected. Please check back later.');
-      return;
-    }
+    connectSSE(pipeline.analysis_id);
+  }, [pipeline?.analysis_id]);
 
-    setSecondsUntilNextPoll(Math.floor(POLL_INTERVAL / 1000));
-    const countdown = setInterval(() => {
-      setSecondsUntilNextPoll(prev => Math.max(0, prev - 1));
-    }, 1000);
-
-    const timer = setTimeout(() => {
-      pollStatus();
-      setPollCount(p => p + 1);
-    }, POLL_INTERVAL);
-
-    return () => {
-      clearTimeout(timer);
-      clearInterval(countdown);
-    };
-  }, [pipeline, pollCount]);
-
-  async function startPipeline() {
+async function startPipeline() {
     try {
       const token = localStorage.getItem('access_token');
       
@@ -95,6 +72,71 @@ export default function PipelineStatusPage() {
         const data = await res.json();
         throw new Error(data.detail || 'Failed to start pipeline');
       }
+
+      const data = await res.json();
+      setPipeline(data);
+      await fetchAnalysis(data.analysis_id, token!);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to start pipeline');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function connectSSE(analysisId: string) {
+    if (usingSSE) return;
+    
+    const token = localStorage.getItem('access_token');
+    if (!token) return;
+
+    setUsingSSE(true);
+    const eventSource = new EventSource(
+      `${process.env.NEXT_PUBLIC_API_URL || ''}/api/v1/analysis/analyses/${analysisId}/stream`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      } as any
+    );
+
+    eventSource.addEventListener('status', (event) => {
+      const data = JSON.parse(event.data);
+      setAnalysis(data);
+      
+      if (data.status === 'completed' || data.status === 'failed' || data.status === 'partial') {
+        setPipeline(p => p ? { ...p, status: data.status as any, error_message: data.error_message } : null);
+        eventSource.close();
+      }
+    });
+
+    eventSource.addEventListener('complete', () => {
+      eventSource.close();
+    });
+
+    eventSource.addEventListener('error', (event) => {
+      const data = JSON.parse(event.data);
+      console.error('SSE error:', data);
+      eventSource.close();
+      setUsingSSE(false);
+    });
+
+    eventSource.onerror = () => {
+      console.error('SSE connection error, falling back to polling');
+      eventSource.close();
+      setUsingSSE(false);
+    };
+  }
+
+  async function pollStatus() {
+    if (!pipeline?.analysis_id) return;
+
+    try {
+      const token = localStorage.getItem('access_token');
+      await fetchAnalysis(pipeline.analysis_id, token!);
+    } catch (err) {
+      console.error('Polling failed:', err);
+    }
+  }
 
       const data = await res.json();
       setPipeline(data);
@@ -207,19 +249,33 @@ export default function PipelineStatusPage() {
       <main className="max-w-4xl mx-auto px-6 py-8">
         <div className="mb-8">
           <h2 className="text-2xl font-semibold text-gray-900 mb-2">Pipeline Status</h2>
-          <p className="text-gray-500">
+<p className="text-gray-500">
             Document ID: {documentId}
           </p>
-          {pollCount < MAX_POLLS && pipeline?.status !== 'completed' && (
-            <p className="text-sm text-blue-600 mt-2">
-              Updating in {secondsUntilNextPoll}s...
+          {usingSSE ? (
+            <p className="text-sm text-green-600 mt-2 flex items-center">
+              <span className="inline-block w-2 h-2 bg-green-500 rounded-full mr-2 animate-pulse"></span>
+              Live updates connected
             </p>
-          )}
+          ) : pipeline?.status !== 'completed' ? (
+            <p className="text-sm text-gray-500 mt-2">
+              Polling for updates...
+            </p>
+          ) : null}
         </div>
 
         {pipeline?.error_message && (
           <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-700 rounded-lg">
             {pipeline.error_message}
+          </div>
+        )}
+
+        {!usingSSE && pipeline?.status !== 'completed' && (
+          <div className="mb-6 p-4 bg-yellow-50 border border-yellow-200 text-yellow-700 rounded-lg">
+            <p className="font-semibold">Note:</p>
+            <p className="text-sm mt-1">
+              Using polling fallback. For real-time updates, ensure your browser supports Server-Sent Events (SSE).
+            </p>
           </div>
         )}
 
