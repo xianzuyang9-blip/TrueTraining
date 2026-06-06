@@ -44,23 +44,47 @@ _provider_instance: Optional[AIProvider] = None
 
 
 def get_ai_provider() -> AIProvider:
+    """Return the singleton AI provider configured by AI_PROVIDER env var.
+
+    Supported values (case-insensitive):
+      ollama     — local Ollama instance (default; matches .env.example)
+                   Requires: OLLAMA_BASE_URL, AI_MODEL
+      openai     — OpenAI API
+                   Requires: OPENAI_API_KEY
+                   Optional: OPENAI_CHAT_MODEL, OPENAI_EMBEDDING_MODEL
+      anthropic  — Anthropic Claude API
+                   Requires: ANTHROPIC_API_KEY
+                   Optional: ANTHROPIC_MODEL
+
+    FIX(P4-A): previously raised ValueError for 'ollama' even though the
+    .env.example default is AI_PROVIDER=ollama. Every developer running
+    the stack with defaults hit this on the first LLM call.
+    """
     global _provider_instance
     if _provider_instance is not None:
         return _provider_instance
 
-    provider_name = os.getenv("AI_PROVIDER", "openai").lower()
-    if provider_name == "openai":
+    provider_name = os.getenv("AI_PROVIDER", "ollama").lower()
+
+    if provider_name == "ollama":
+        from .ollama import OllamaProvider
+        _provider_instance = OllamaProvider()
+    elif provider_name == "openai":
         from .openai import OpenAIProvider
         _provider_instance = OpenAIProvider()
     elif provider_name == "anthropic":
         from .anthropic import AnthropicProvider
         _provider_instance = AnthropicProvider()
     else:
-        raise ValueError(f"Unknown AI_PROVIDER: {provider_name!r}. Supported: 'openai', 'anthropic'")
+        raise ValueError(
+            f"Unknown AI_PROVIDER: {provider_name!r}. "
+            "Supported values: 'ollama' (default), 'openai', 'anthropic'"
+        )
 
     return _provider_instance
 
 
 def reset_ai_provider() -> None:
+    """Reset the singleton — used in tests to swap providers between test cases."""
     global _provider_instance
     _provider_instance = None
