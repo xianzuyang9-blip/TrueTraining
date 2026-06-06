@@ -2,6 +2,12 @@
 API Gateway - Main Application Entry Point.
 
 Fixes applied:
+FIX(P3-A): auth proxy routes no longer prepend 'auth/' to the forwarded
+  path. Both proxy_auth_v1 (/api/v1/auth/{path}) and proxy_auth_legacy
+  (/auth/{path}) were calling _proxy_request(..., f"auth/{path}") which
+  produced double-prefixed paths like /auth/auth/login at the auth-service.
+  Auth-service mounts its router at /auth so it expects just the sub-path.
+  Fixed by passing `path` directly.
 FIX(critical): All proxy routes now require a valid JWT via get_tenant_id /
   get_user_id dependencies. Unauthenticated requests are rejected at the
   gateway before any byte is forwarded to an internal service.
@@ -73,7 +79,7 @@ SERVICES = {
     "learner":   os.getenv("LEARNER_PORTAL_URL",        "http://learner-portal:8013"),
 }
 
-# Public base URL used to rewrite internal download URLs (FIX low #7).
+# Public base URL used to rewrite internal download URLs.
 PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000")
 
 # FIX(low): 10 MB proxy body cap.
@@ -186,14 +192,12 @@ async def _proxy_request(
         return JSONResponse(
             status_code=response.status_code,
             content=response.json() if response.content else {},
-            # FIX(high): sanitise response headers before forwarding.
             headers=_sanitise_response_headers(response.headers),
         )
     except CircuitBreakerError:
         logger.warning("Circuit breaker open for %s", service_url)
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
     except httpx.HTTPError:
-        # FIX(medium): do not leak internal hostnames / connection details.
         logger.warning("Upstream error proxying to %s/%s", service_url, path)
         raise HTTPException(status_code=502, detail="Upstream service unavailable.")
 
@@ -235,19 +239,10 @@ async def ingest_and_generate_pipeline(
     }
 
     async def _call_service(url: str, json_body: dict, step_name: str) -> dict:
-        """
-        FIX(low): removed the manual 3x retry loop — ResilientHttpClient already
-        retries internally (max_retries=3). The outer loop was compounding to 9
-        total attempts and masking legitimate failures.
-        FIX(high): accept both 200 and 201 as success. Previously only 201 was
-        accepted, causing any 200-returning service to exhaust all retries and
-        raise a 502, breaking the entire pipeline.
-        """
         try:
             resp = await _http_client.post(url, json=json_body, headers=fwd_headers)
             if resp.status_code in (200, 201):
                 return resp.json()
-            # FIX(medium): log the upstream status but don't echo internal detail to caller.
             logger.warning("%s returned unexpected status %d", step_name, resp.status_code)
             raise HTTPException(
                 status_code=502,
@@ -257,7 +252,6 @@ async def ingest_and_generate_pipeline(
             logger.error("%s circuit breaker open", step_name)
             raise HTTPException(status_code=503, detail=f"{step_name} service unavailable.")
         except httpx.HTTPError:
-            # FIX(medium): scrub internal error detail.
             logger.warning("%s upstream error", step_name)
             raise HTTPException(status_code=502, detail=f"{step_name} service unavailable.")
 
@@ -267,7 +261,6 @@ async def ingest_and_generate_pipeline(
         "Analysis",
     )
     analysis_id = analysis_data["id"]
-    logger.info("Analysis completed: %s", analysis_id)
 
     curriculum_data = await _call_service(
         f"{SERVICES['curriculum']}/curricula",
@@ -275,7 +268,6 @@ async def ingest_and_generate_pipeline(
         "Curriculum generation",
     )
     curriculum_id = curriculum_data["id"]
-    logger.info("Curriculum generated: %s", curriculum_id)
 
     lessons_data = await _call_service(
         f"{SERVICES['pedagogy']}/lessons",
@@ -283,7 +275,6 @@ async def ingest_and_generate_pipeline(
         "Lesson generation",
     )
     lesson_set_id = lessons_data["id"]
-    logger.info("Lessons generated: %s", lesson_set_id)
 
     quizzes_data = await _call_service(
         f"{SERVICES['quiz']}/quizzes",
@@ -291,7 +282,6 @@ async def ingest_and_generate_pipeline(
         "Quiz generation",
     )
     quiz_set_id = quizzes_data["id"]
-    logger.info("Quizzes generated: %s", quiz_set_id)
 
     package_data = await _call_service(
         f"{SERVICES['renderer']}/packages",
@@ -305,10 +295,7 @@ async def ingest_and_generate_pipeline(
         "Package assembly",
     )
     package_id = package_data["id"]
-    logger.info("Training package assembled: %s", package_id)
 
-    # FIX(low): rewrite the internal module-renderer URL to the public gateway
-    # path so clients can actually reach the download endpoint.
     public_download_url = f"{PUBLIC_BASE_URL}/api/v1/renderer/packages/{package_id}/download"
 
     return {
@@ -324,16 +311,17 @@ async def ingest_and_generate_pipeline(
 
 
 # ---------------------------------------------------------------------------
-# Versioned proxy routes (/api/v1/*) — all require authentication
-# FIX(critical): added get_tenant_id + get_user_id dependencies to every
-# proxy route. Previously all routes forwarded requests with zero auth check.
+# Versioned proxy routes (/api/v1/*)
+# Auth routes are intentionally public — token issuance surface.
 # ---------------------------------------------------------------------------
 
 @app.api_route("/api/v1/auth/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_auth_v1(request: Request, path: str):
-    # Auth routes are intentionally PUBLIC (login, register, refresh).
-    # No JWT dependency here — these endpoints are the token issuance surface.
-    return await _proxy_request(request, SERVICES["auth"], f"auth/{path}")
+    # FIX(P3-A): pass `path` directly — auth-service mounts its router at
+    # /auth, so forwarding f"auth/{path}" produced /auth/auth/login (double
+    # prefix). The gateway path already strips the /api/v1/auth/ segment;
+    # `path` is the correct sub-path to forward.
+    return await _proxy_request(request, SERVICES["auth"], path)
 
 
 @app.api_route("/api/v1/workspace/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -407,16 +395,14 @@ async def proxy_renderer_v1(
 
 
 # ---------------------------------------------------------------------------
-# Legacy unversioned proxy routes — kept for backwards compatibility but
-# now carry the same auth guards as the /api/v1/* equivalents.
-# FIX(medium): previously had no auth dependency at all.
-# The /auth/* unversioned route stays public for the same reason as above.
+# Legacy unversioned proxy routes — kept for backwards compatibility.
 # ---------------------------------------------------------------------------
 
 @app.api_route("/auth/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_auth_legacy(request: Request, path: str):
+    # FIX(P3-A): same double-prefix fix as proxy_auth_v1 above.
     # Public — token issuance surface (login, register, refresh).
-    return await _proxy_request(request, SERVICES["auth"], f"auth/{path}")
+    return await _proxy_request(request, SERVICES["auth"], path)
 
 
 @app.api_route("/ingestion/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
