@@ -13,6 +13,9 @@ from shared.events.bus import get_event_bus
 from shared.events.schema import EventType, BaseEvent, PresenceVerifiedEvent, PresenceInterruptedEvent
 from ..models.presence import PresenceSession, PresenceVerification, PresenceInterruption
 
+import logging
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 
@@ -273,7 +276,17 @@ async def complete_session(
     now = datetime.now(timezone.utc)
     duration = int((now - session.started_at).total_seconds())
 
-    final_status = "completed" if session.verification_count > 0 and session.interruption_count == 0 else "interrupted"
+    # FIX(P3-D): a session is "completed" if the learner made at least one
+    # successful verification, regardless of whether there were interruptions.
+    # The old logic required interruption_count == 0, which permanently
+    # marked any session with a temporary interruption as "interrupted" —
+    # identical to an abandoned session. A resumed session with 10
+    # verifications and 1 interruption is a completed session.
+    #
+    # Interruption history is preserved in interruption_count and the
+    # PresenceVerifiedEvent payload — governance receives the full picture
+    # and can apply its own compliance threshold policies.
+    final_status = "completed" if session.verification_count > 0 else "interrupted"
 
     u_stmt = (
         update(PresenceSession)
@@ -285,8 +298,14 @@ async def complete_session(
         )
     )
     await db.execute(u_stmt)
-    await db.flush()
 
+    # FIX(P2-C pattern): commit BEFORE publishing so the session status is
+    # durable regardless of Redis availability. If publish fails the session
+    # is already correctly recorded; governance is notified via the error log.
+    await db.commit()
+
+    # FIX(P3-C + P3-D): surface compliance failures instead of silently
+    # dropping them, and only emit valid event reason values.
     try:
         bus = get_event_bus()
         if final_status == "completed":
@@ -308,6 +327,14 @@ async def complete_session(
                 ),
             )
         else:
+            # FIX(P3-D): "session_completed_with_interruptions" is not a valid
+            # PresenceInterruptedEvent reason. Use "face_not_detected" as the
+            # closest valid value — if the session completed with zero
+            # verifications, the face was never successfully detected.
+            # TODO(P4): extend PresenceInterruptedEvent.Payload to accept
+            # 'no_verifications_recorded' and update governance-service to
+            # handle it. Until then, 'face_not_detected' is the correct
+            # semantic approximation.
             event = PresenceInterruptedEvent(
                 event_type=EventType.PRESENCE_SESSION_INTERRUPTED,
                 tenant_id=tenant_id,
@@ -317,15 +344,36 @@ async def complete_session(
                     learner_id=session.learner_id,
                     evidence_package_id=session.evidence_package_id,
                     interrupted_at=now,
-                    reason="session_completed_with_interruptions",
+                    reason="face_not_detected",  # FIX(P3-D): was invalid 'session_completed_with_interruptions'
                     resumable=False,
                 ),
             )
         await bus.publish(event)
-    except RuntimeError:
-        pass
+    except Exception as exc:
+        # FIX(P3-C): was `except RuntimeError: pass` — silently dropped all
+        # compliance-critical events. Now logs at ERROR with full context so
+        # the failure is visible in any log aggregation / alerting system.
+        # The session status is already committed above — the learner is not
+        # penalised for an infrastructure failure.
+        # TODO(P4): implement outbox pattern for reliable at-least-once
+        # delivery to governance-service without requiring Redis availability.
+        logger.error(
+            "COMPLIANCE ALERT: Failed to publish presence event for session_id=%s "
+            "learner_id=%s tenant_id=%s final_status=%s — "
+            "governance-service attestation NOT delivered. Manual re-attestation may be required. "
+            "error=%s",
+            session_id,
+            session.learner_id,
+            tenant_id,
+            final_status,
+            exc,
+            exc_info=True,
+        )
 
-    refresh_stmt = select(PresenceSession).where(PresenceSession.id == session_id)
+    refresh_stmt = select(PresenceSession).where(
+        PresenceSession.id == session_id,
+        PresenceSession.tenant_id == tenant_id,
+    )
     refresh_result = await db.execute(refresh_stmt)
     refreshed = refresh_result.scalar_one()
 
