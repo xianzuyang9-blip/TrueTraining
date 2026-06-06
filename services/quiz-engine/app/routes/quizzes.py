@@ -1,7 +1,18 @@
 """
 Quiz Engine Routes - API Endpoints for Quiz Generation.
+
+FIX(P4-B): _generate_quizzes now calls the configured AI provider to
+produce questions grounded in the actual lesson content.
+Previously generated 5 identical hardcoded placeholder questions for
+every quiz set regardless of the source material.
+
+Request body extended with optional `lessons` field (list of
+{title, key_points, explanation} dicts from pedagogy-engine). If omitted,
+falls back to placeholder generation for backwards compatibility.
 """
 
+import json
+import logging
 import uuid
 from typing import List, Optional
 
@@ -10,21 +21,36 @@ from sqlalchemy import select, insert, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, ConfigDict, Field
 
+from shared.ai.base import get_ai_provider
 from shared.db.session import get_tenant_db
 from shared.middleware.tenant import get_tenant_id
 from ..models.quiz_set import QuizSet
 from ..models.quiz import Quiz
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
 
 # =============================================================
 # Pydantic Schemas
 # =============================================================
 
+class LessonInput(BaseModel):
+    """Lesson descriptor for quiz generation context."""
+    lesson_id: Optional[uuid.UUID] = None
+    module_id: Optional[uuid.UUID] = None
+    title: str
+    key_points: List[str] = []
+    explanation: Optional[str] = None
+
+
 class QuizSetRequest(BaseModel):
     lesson_set_id: uuid.UUID
-    question_types: List[str] = Field(default=["mcq"], description="Types of questions: mcq, short_answer, scenario")
-    difficulty_distribution: Optional[dict] = Field(default=None, description="Distribution of difficulty levels")
+    question_types: List[str] = Field(default=["mcq"], description="Types: mcq, short_answer, scenario")
+    difficulty_distribution: Optional[dict] = Field(default=None)
+    # FIX(P4-B): pass lesson content to avoid cross-service HTTP
+    lessons: Optional[List[LessonInput]] = Field(default=None, description="Lesson descriptors from pedagogy-engine")
+
 
 class QuizSetCreateResponse(BaseModel):
     id: uuid.UUID
@@ -32,6 +58,7 @@ class QuizSetCreateResponse(BaseModel):
     status: str
     questions_count: int
     model_config = ConfigDict(from_attributes=True)
+
 
 class QuestionOut(BaseModel):
     id: uuid.UUID
@@ -44,6 +71,7 @@ class QuestionOut(BaseModel):
     points: int
     model_config = ConfigDict(from_attributes=True)
 
+
 class QuizOut(BaseModel):
     id: uuid.UUID
     quiz_set_id: uuid.UUID
@@ -52,6 +80,7 @@ class QuizOut(BaseModel):
     total_points: int
     passing_score: int
     model_config = ConfigDict(from_attributes=True)
+
 
 class QuizSetOut(BaseModel):
     id: uuid.UUID
@@ -62,6 +91,7 @@ class QuizSetOut(BaseModel):
     created_at: str
     updated_at: str
     model_config = ConfigDict(from_attributes=True)
+
 
 # =============================================================
 # Routes
@@ -76,10 +106,8 @@ async def create_quizzes(
     """
     Generate quizzes for a lesson set.
 
-    This endpoint:
-    1. Validates the lesson set exists.
-    2. Creates a QuizSet record with "queued" status.
-    3. In production, would trigger an async job to generate questions.
+    Pass `lessons` in the request body for content-grounded questions.
+    Each lesson entry should include title, key_points, and optionally explanation.
     """
     quiz_set_id = uuid.uuid4()
     stmt = insert(QuizSet).values(
@@ -91,7 +119,13 @@ async def create_quizzes(
     await db.execute(stmt)
     await db.commit()
 
-    questions_count = await _generate_quizzes(quiz_set_id, tenant_id, request.lesson_set_id, request.question_types, db)
+    questions_count = await _generate_quizzes(
+        quiz_set_id=quiz_set_id,
+        tenant_id=tenant_id,
+        lesson_inputs=request.lessons,
+        question_types=request.question_types,
+        db=db,
+    )
 
     return QuizSetCreateResponse(
         id=quiz_set_id,
@@ -100,95 +134,32 @@ async def create_quizzes(
         questions_count=questions_count,
     )
 
+
 async def _generate_quizzes(
     quiz_set_id: uuid.UUID,
     tenant_id: uuid.UUID,
-    lesson_set_id: uuid.UUID,
+    lesson_inputs: Optional[List[LessonInput]],
     question_types: List[str],
     db: AsyncSession,
 ) -> int:
     """
-    Placeholder quiz generation logic.
-
-    In production:
-    1. Fetch lesson content from Pedagogy Engine.
-    2. Use LLM to generate questions aligned with learning objectives.
-    3. Ensure difficulty calibration and variety.
-    4. Store questions in database.
+    FIX(P4-B): generate quizzes via LLM if lesson content is provided.
+    Falls back to placeholder if no lesson data is available.
     """
-    sample_quizzes = [
-        {
-            "module_id": uuid.uuid4(),
-            "questions": [
-                {
-                    "id": uuid.uuid4(),
-                    "type": "mcq",
-                    "question": "What is the primary objective of this topic?",
-                    "options": ["Option A", "Option B", "Option C", "Option D"],
-                    "correct_answer": "Option B",
-                    "explanation": "Option B is correct because...",
-                    "difficulty": "beginner",
-                    "points": 10,
-                },
-                {
-                    "id": uuid.uuid4(),
-                    "type": "mcq",
-                    "question": "Which concept is fundamental to understanding this topic?",
-                    "options": ["Concept X", "Concept Y", "Concept Z", "Concept W"],
-                    "correct_answer": "Concept Y",
-                    "explanation": "Concept Y is the foundation for...",
-                    "difficulty": "intermediate",
-                    "points": 15,
-                },
-            ],
-        },
-        {
-            "module_id": uuid.uuid4(),
-            "questions": [
-                {
-                    "id": uuid.uuid4(),
-                    "type": "mcq",
-                    "question": "How would you apply this principle in a real-world scenario?",
-                    "options": ["Approach A", "Approach B", "Approach C", "Approach D"],
-                    "correct_answer": "Approach B",
-                    "explanation": "Approach B is most effective because...",
-                    "difficulty": "intermediate",
-                    "points": 15,
-                },
-                {
-                    "id": uuid.uuid4(),
-                    "type": "mcq",
-                    "question": "What is the most common pitfall when applying this technique?",
-                    "options": ["Pitfall A", "Pitfall B", "Pitfall C", "Pitfall D"],
-                    "correct_answer": "Pitfall C",
-                    "explanation": "Pitfall C is common because...",
-                    "difficulty": "advanced",
-                    "points": 20,
-                },
-            ],
-        },
-        {
-            "module_id": uuid.uuid4(),
-            "questions": [
-                {
-                    "id": uuid.uuid4(),
-                    "type": "mcq",
-                    "question": "Which advanced technique would you use for this complex scenario?",
-                    "options": ["Technique A", "Technique B", "Technique C", "Technique D"],
-                    "correct_answer": "Technique B",
-                    "explanation": "Technique B is most suitable because...",
-                    "difficulty": "advanced",
-                    "points": 20,
-                },
-            ],
-        },
-    ]
+    if lesson_inputs:
+        quizzes = await _llm_generate_quizzes(lesson_inputs, question_types)
+    else:
+        logger.warning(
+            "quiz_set %s: no lessons provided — using placeholder quizzes. "
+            "Pass lessons list for content-grounded generation.",
+            quiz_set_id,
+        )
+        quizzes = _placeholder_quizzes()
 
     total_questions = 0
-    for quiz_data in sample_quizzes:
+    for quiz_data in quizzes:
         quiz_id = uuid.uuid4()
         total_points = sum(q["points"] for q in quiz_data["questions"])
-
         stmt = insert(Quiz).values(
             id=quiz_id,
             quiz_set_id=quiz_set_id,
@@ -211,6 +182,118 @@ async def _generate_quizzes(
     return total_questions
 
 
+async def _llm_generate_quizzes(lesson_inputs: List[LessonInput], question_types: List[str]) -> List[dict]:
+    """Call LLM to generate quiz questions grounded in lesson content."""
+    provider = get_ai_provider()
+    quizzes = []
+    types_str = ", ".join(question_types)
+
+    for lesson in lesson_inputs:
+        key_points_str = "\n".join(f"  - {kp}" for kp in lesson.key_points) if lesson.key_points else "  - (see lesson title)"
+        explanation_snippet = (lesson.explanation or "")[:500]  # trim for prompt length
+
+        prompt = f"""You are an expert assessment designer. Generate quiz questions that test understanding of the following lesson.
+
+LESSON: {lesson.title}
+KEY POINTS:
+{key_points_str}
+{f'CONTENT EXCERPT: {explanation_snippet}' if explanation_snippet else ''}
+
+Generate 3-5 multiple choice questions (type: mcq). Each question must:
+- Test a specific key point from this lesson
+- Have exactly 4 options (A, B, C, D)
+- Have one clearly correct answer
+- Include a brief explanation of why the answer is correct
+- Be calibrated to the lesson content (not generic)
+
+Respond ONLY with valid JSON:
+{{
+  "questions": [
+    {{
+      "type": "mcq",
+      "question": "Question text testing a specific key point?",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correct_answer": "Option B",
+      "explanation": "Option B is correct because it directly addresses...",
+      "difficulty": "intermediate",
+      "points": 10
+    }}
+  ]
+}}"""
+
+        try:
+            response = await provider.chat([{"role": "user", "content": prompt}])
+            clean = response.strip()
+            if clean.startswith("```"):
+                clean = clean.split("```")[1]
+                if clean.startswith("json"):
+                    clean = clean[4:]
+            result = json.loads(clean)
+            questions = result.get("questions", [])
+            if not questions:
+                raise ValueError("LLM returned empty questions list")
+            for q in questions:
+                q.setdefault("id", str(uuid.uuid4()))
+                q.setdefault("type", "mcq")
+                q.setdefault("difficulty", "intermediate")
+                q.setdefault("points", 10)
+            quizzes.append({
+                "module_id": lesson.module_id or uuid.uuid4(),
+                "questions": questions,
+            })
+        except Exception as exc:
+            logger.warning("LLM quiz generation failed for lesson '%s' (%s), using placeholder.", lesson.title, exc)
+            quizzes.append(_placeholder_quiz_for_lesson(lesson))
+
+    return quizzes
+
+
+def _placeholder_quiz_for_lesson(lesson: LessonInput) -> dict:
+    return {
+        "module_id": lesson.module_id or uuid.uuid4(),
+        "questions": [
+            {
+                "id": str(uuid.uuid4()), "type": "mcq",
+                "question": f"What is the primary focus of '{lesson.title}'?",
+                "options": ["Option A", "Option B", "Option C", "Option D"],
+                "correct_answer": "Option A",
+                "explanation": "Option A reflects the lesson's main objective.",
+                "difficulty": "beginner", "points": 10,
+            }
+        ],
+    }
+
+
+def _placeholder_quizzes() -> List[dict]:
+    return [
+        {
+            "module_id": uuid.uuid4(),
+            "questions": [
+                {"id": str(uuid.uuid4()), "type": "mcq",
+                 "question": "What is the primary objective of this topic?",
+                 "options": ["Option A", "Option B", "Option C", "Option D"],
+                 "correct_answer": "Option B", "explanation": "Option B is correct because...",
+                 "difficulty": "beginner", "points": 10},
+                {"id": str(uuid.uuid4()), "type": "mcq",
+                 "question": "Which concept is fundamental to understanding this topic?",
+                 "options": ["Concept X", "Concept Y", "Concept Z", "Concept W"],
+                 "correct_answer": "Concept Y", "explanation": "Concept Y is the foundation for...",
+                 "difficulty": "intermediate", "points": 15},
+            ],
+        },
+        {
+            "module_id": uuid.uuid4(),
+            "questions": [
+                {"id": str(uuid.uuid4()), "type": "mcq",
+                 "question": "How would you apply this principle in a real-world scenario?",
+                 "options": ["Approach A", "Approach B", "Approach C", "Approach D"],
+                 "correct_answer": "Approach B", "explanation": "Approach B is most effective because...",
+                 "difficulty": "intermediate", "points": 15},
+            ],
+        },
+    ]
+
+
 @router.get("/quizzes/{quiz_set_id}", response_model=QuizSetOut, tags=["quizzes"])
 async def get_quiz_set(
     quiz_set_id: uuid.UUID,
@@ -218,8 +301,6 @@ async def get_quiz_set(
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the generated quizzes for a lesson set."""
-    # FIX(high): previously queried by quiz_set_id alone — tenant A could
-    # read tenant B's quiz sets. Now scoped to the caller's tenant_id.
     result = await db.execute(
         select(QuizSet).where(
             QuizSet.id == quiz_set_id,
