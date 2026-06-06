@@ -49,6 +49,8 @@ class EventType(str, Enum):
     DOCUMENT_UPLOADED        = "ingestion.document.uploaded"
     DOCUMENT_PARSED          = "ingestion.document.parsed"
     DOCUMENT_CHUNKED         = "ingestion.document.chunked"
+    DOCUMENT_PROCESSED      = "ingestion.document.processed"
+    DOCUMENT_PROCESSING_FAILED = "ingestion.document.processing_failed"
     DOCUMENT_EMBEDDED        = "ingestion.document.embedded"
     DOCUMENT_INDEXED         = "ingestion.document.indexed"
     DOCUMENT_FAILED          = "ingestion.document.failed"

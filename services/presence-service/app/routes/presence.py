@@ -122,6 +122,8 @@ async def create_session(
     await db.flush()
     row = result.scalar_one()
 
+    await db.commit()
+
     return SessionResponse.model_validate(row)
 
 
@@ -201,6 +203,9 @@ async def verify_session(
     await db.flush()
 
     row = v_result.scalar_one()
+
+    await db.commit()
+
     return VerificationResponse.model_validate(row)
 
 
@@ -251,6 +256,9 @@ async def interrupt_session(
     await db.flush()
 
     row = i_result.scalar_one()
+
+    await db.commit()
+
     return InterruptResponse.model_validate(row)
 
 

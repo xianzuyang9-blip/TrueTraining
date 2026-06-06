@@ -394,6 +394,16 @@ async def proxy_renderer_v1(
     return await _proxy_request(request, SERVICES["renderer"], path)
 
 
+@app.api_route("/api/v1/governance/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_governance_v1(
+    request: Request,
+    path: str,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
+    user_id: uuid.UUID = Depends(get_user_id),
+):
+    return await _proxy_request(request, SERVICES["governance"], path)
+
+
 # ---------------------------------------------------------------------------
 # Legacy unversioned proxy routes — kept for backwards compatibility.
 # ---------------------------------------------------------------------------
@@ -463,3 +473,13 @@ async def proxy_renderer_legacy(
     user_id: uuid.UUID = Depends(get_user_id),
 ):
     return await _proxy_request(request, SERVICES["renderer"], path)
+
+
+@app.api_route("/governance/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def proxy_governance_legacy(
+    request: Request,
+    path: str,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),
+    user_id: uuid.UUID = Depends(get_user_id),
+):
+    return await _proxy_request(request, SERVICES["governance"], path)

@@ -73,6 +73,7 @@ async def create_package(
         request.lesson_set_id,
         request.quiz_set_id,
         request.source_document,
+        tenant_id,
     )
     package_size = len(str(package_data))
 
@@ -110,6 +111,7 @@ def _assemble_package_data(
     lesson_set_id: uuid.UUID,
     quiz_set_id: uuid.UUID,
     source_document: str,
+    tenant_id: uuid.UUID,
 ) -> dict:
     """
     Assemble the Republic Format package data.
@@ -124,7 +126,7 @@ def _assemble_package_data(
     """
     return {
         "curriculum_id": str(curriculum_id),
-        "tenant_id": "placeholder-tenant-id",
+        "tenant_id": str(tenant_id),
         "source_document": source_document,
         "version": "1.0",
         "modules": [
