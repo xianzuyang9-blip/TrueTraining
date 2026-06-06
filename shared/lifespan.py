@@ -28,6 +28,14 @@ FIX(low)   L-4: Engine connection pool was never disposed on shutdown.
   Containers that restart (e.g. during rolling deploys) leaked idle
   Postgres connections until the server-side idle timeout closed them.
   dispose_db() is now called in the teardown phase.
+FIX(high)  P1-A: app.state.redis was never set. auth-service's _get_redis()
+  dependency raised RuntimeError on every request, making every auth
+  endpoint (login, register, logout, refresh, me) return HTTP 500.
+  A dedicated aioredis client is now created from REDIS_URL at startup
+  and assigned to app.state.redis. It is closed cleanly on shutdown.
+  This client is separate from the EventBus client — same REDIS_URL,
+  independent connection pool — so auth key operations and Streams
+  operations do not share connection state.
 
 Usage:
     from shared.lifespan import create_lifespan
@@ -113,8 +121,37 @@ def create_lifespan(service_name: str):
                 f"{service_name}: failed to connect event bus — {exc}"
             ) from exc
 
+        # FIX(high) P1-A: initialise a dedicated Redis client for auth-service
+        # (and any other service that needs raw Redis operations such as
+        # rate-limiting and token denylisting). This is separate from the
+        # EventBus client so that Streams operations and key operations
+        # do not share a connection pool or interfere with each other.
+        try:
+            import redis.asyncio as aioredis  # local import — not all services need aioredis directly
+            redis_client = aioredis.from_url(
+                redis_url, encoding="utf-8", decode_responses=True
+            )
+            app.state.redis = redis_client
+            logger.info("%s: Redis client initialised on app.state.redis", service_name)
+        except Exception as exc:
+            logger.critical(
+                "%s: Redis client initialisation failed: %s", service_name, exc
+            )
+            raise RuntimeError(
+                f"{service_name}: failed to initialise Redis client — {exc}"
+            ) from exc
+
         logger.info("%s startup complete", service_name)
         yield
+
+        # Teardown — close Redis client before disconnecting bus so any
+        # in-flight auth operations finish before the pool is torn down.
+        if hasattr(app.state, "redis") and app.state.redis is not None:
+            try:
+                await app.state.redis.aclose()
+                logger.info("%s: Redis client closed", service_name)
+            except Exception as exc:
+                logger.warning("%s: error closing Redis client: %s", service_name, exc)
 
         if bus:
             await bus.disconnect()
