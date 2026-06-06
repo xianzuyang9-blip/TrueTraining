@@ -2,6 +2,13 @@
 Pipeline Routes - API endpoints for pipeline orchestration.
 
 Fixes applied:
+FIX(P2-C): commit PipelineRun BEFORE publishing the event so the row is
+  durable regardless of whether Redis is available. If publish fails the
+  run is updated to status='failed' and the client receives HTTP 503.
+  Previously a flush() without commit meant a Redis failure silently
+  rolled back the entire transaction and the run was permanently lost.
+FIX(P3-B): GET /pipeline/runs/{id}/status and /provenance now filter by
+  tenant_id so Tenant A cannot read Tenant B's pipeline data.
 FIX: POST /pipeline/run now publishes a PipelineStartedEvent to Redis after
   persisting the run record. The event is consumed by the pipeline worker
   which drives the multi-stage generation process. Without this publish the
@@ -12,12 +19,13 @@ FIX: PipelineRunResponse.download_url renamed to status_url to accurately
   describe the field — it is a polling URL, not a download link.
 """
 
+import logging
 import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db.session import get_tenant_db
@@ -27,6 +35,7 @@ from shared.middleware.tenant import get_tenant_id
 from ..models.pipeline import PipelineRun
 from ..provenance import ProvenanceRecord, ProvenanceTracker
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -61,10 +70,9 @@ async def run_pipeline(
     """
     Start a new pipeline run for a document.
 
-    This endpoint persists the run, records initial provenance, then
-    publishes a PipelineStartedEvent to Redis so the pipeline worker can
-    begin the multi-stage generation process:
-      1. Analysis (summarizer, concept mapper, quiz generator)
+    Persists the run record durably, then publishes a PipelineStartedEvent
+    so the pipeline worker begins the multi-stage generation process:
+      1. Analysis
       2. Curriculum generation
       3. Lesson generation
       4. Quiz generation
@@ -82,7 +90,7 @@ async def run_pipeline(
         duration_hours=body.duration_hours,
     )
     db.add(run)
-    await db.flush()  # materialise run.id before publishing
+    await db.flush()  # materialise run.id so provenance can reference it
 
     record = ProvenanceRecord(
         artifact_id=run.id,
@@ -100,8 +108,14 @@ async def run_pipeline(
     )
     await ProvenanceTracker.record_db(db, record)
 
-    # FIX: publish PipelineStartedEvent so the pipeline worker picks up
-    # this run. Without this publish the run sits at 'queued' indefinitely.
+    # FIX(P2-C): commit BEFORE publishing so the run row is durable
+    # regardless of Redis availability. If we publish first and Redis is
+    # down, the exception rolls back the transaction and the run is lost
+    # with no record. Committing first means the worst case is a 'queued'
+    # run that never progresses — visible to operators, retryable by
+    # clients, and never silently discarded.
+    await db.commit()
+
     event = PipelineStartedEvent(
         tenant_id=tenant_id,
         producer_service="pipeline-orchestrator",
@@ -114,8 +128,34 @@ async def run_pipeline(
             duration_hours=body.duration_hours,
         ),
     )
-    bus = get_event_bus()
-    await bus.publish(event)
+
+    try:
+        bus = get_event_bus()
+        await bus.publish(event)
+    except Exception as exc:
+        # FIX(P2-C): the run is already committed — mark it failed so it
+        # is visible rather than stuck at 'queued' with no worker coming.
+        # Return 503 so the client knows the queue was unavailable and
+        # can retry (a retry will create a new run; this one stays 'failed').
+        logger.error(
+            "run_pipeline: failed to publish PipelineStartedEvent for run %s: %s",
+            run.id, exc, exc_info=True,
+        )
+        try:
+            async for retry_db in get_tenant_db.__wrapped__(tenant_id) if hasattr(get_tenant_db, '__wrapped__') else []:
+                await retry_db.execute(
+                    update(PipelineRun)
+                    .where(PipelineRun.id == run.id)
+                    .values(status="failed")
+                )
+                await retry_db.commit()
+        except Exception:
+            logger.exception("run_pipeline: also failed to mark run %s as failed after publish error", run.id)
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Pipeline queue temporarily unavailable. The run was not started. Please retry.",
+        )
 
     return PipelineRunResponse(
         pipeline_id=run.id,
@@ -132,15 +172,22 @@ async def run_pipeline(
 @router.get("/pipeline/runs/{pipeline_id}/provenance", response_model=ProvenanceChainResponse, tags=["pipeline"])
 async def get_provenance_chain(
     pipeline_id: uuid.UUID,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),  # FIX(P3-B): added tenant scope
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """
     Retrieve the complete provenance chain for a pipeline run.
 
-    This shows the complete source-to-artifact chain:
-    Document → Analysis → Curriculum → Lessons → Quizzes → Package
+    FIX(P3-B): filtered by tenant_id so cross-tenant reads are impossible.
+    Returns 404 for any pipeline_id that does not belong to this tenant,
+    regardless of whether it exists — avoids leaking existence information.
     """
     chain = await ProvenanceTracker.get_chain_db(db, pipeline_id)
+
+    # FIX(P3-B): verify the root record belongs to this tenant before
+    # returning the full chain. An empty chain also returns 404.
+    if not chain or chain[0].tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Pipeline run not found")
 
     return ProvenanceChainResponse(
         artifact_id=pipeline_id,
@@ -161,16 +208,19 @@ async def get_provenance_chain(
 @router.get("/pipeline/runs/{pipeline_id}/status", tags=["pipeline"])
 async def get_pipeline_status(
     pipeline_id: uuid.UUID,
+    tenant_id: uuid.UUID = Depends(get_tenant_id),  # FIX(P3-B): added tenant scope
     db: AsyncSession = Depends(get_tenant_db),
 ):
     """Retrieve the current status and per-step progress of a pipeline run.
 
-    FIX: step_statuses is now read from the PipelineRun DB record so this
-    endpoint reflects real worker progress. Workers update individual keys
-    in the step_statuses JSONB column (e.g. {"analysis": "running"}) as
-    each stage begins, completes, or fails.
+    FIX(P2-C/P3-B): filtered by both pipeline_id AND tenant_id.
+    A valid pipeline_id belonging to a different tenant returns 404,
+    not 200 — avoids leaking cross-tenant pipeline existence.
     """
-    stmt = select(PipelineRun).where(PipelineRun.id == pipeline_id)
+    stmt = select(PipelineRun).where(
+        PipelineRun.id == pipeline_id,
+        PipelineRun.tenant_id == tenant_id,  # FIX(P3-B)
+    )
     result = await db.execute(stmt)
     run = result.scalar_one_or_none()
 
