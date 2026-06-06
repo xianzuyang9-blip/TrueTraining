@@ -1,40 +1,38 @@
 """
 auth-service/app/models/tenant.py
 
-SQLAlchemy ORM model for the `tenants` table.
+FIX(high) P1-B: Removed the duplicate Tenant ORM class that registered
+__tablename__ = 'tenants' against shared.db.session.Base, colliding with
+the workspace-service Tenant model on the same Base. SQLAlchemy raises a
+hard InvalidRequestError at import time when two mapped classes share the
+same table name on the same metadata — crashing startup for any service
+that imports both models (directly or transitively).
+
+Workspace-service is the canonical owner of the tenants table — it is
+responsible for creating and managing tenants. Auth-service only reads
+tenants (to resolve a slug at login/register time) so it is correct for
+it to import the model rather than redefine it.
+
+Column alignment: the previous definition used 'display_name' which does
+not exist in the actual DB migration. The canonical column is 'name'
+(String(255), not nullable) as defined in workspace-service's migration
+and ORM model. All auth-service queries that referenced 'display_name'
+would have failed silently or raised at runtime.
+
+The users relationship is intentionally not re-declared here — it lives
+on the canonical Tenant model in workspace-service. Auth-service accesses
+users via the User model's tenant_id FK, not via the relationship.
 """
 
-from __future__ import annotations
+# Re-export the canonical Tenant model from workspace-service so that
+# existing imports of the form:
+#
+#   from ..models import Tenant
+#   from ..models.tenant import Tenant
+#
+# continue to work without change in auth-service route handlers.
+#
+# workspace-service owns the table; auth-service is a read-only consumer.
+from services.workspace_service.app.models.tenant import Tenant  # noqa: F401
 
-import uuid
-from datetime import datetime, timezone
-
-from sqlalchemy import Boolean, DateTime, String, func
-from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-
-from shared.db.session import Base
-
-
-class Tenant(Base):
-    __tablename__ = "tenants"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    slug: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
-    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=lambda: datetime.now(timezone.utc),
-        nullable=False,
-    )
-
-    users: Mapped[list["User"]] = relationship(
-        "User", back_populates="tenant", lazy="raise"
-    )
+__all__ = ["Tenant"]
