@@ -7,7 +7,7 @@ Provides a complete async fixture scaffold:
 
 - ``engine`` / ``db_session`` - ephemeral aiosqlite database, schema created
   from the ORM models so tests never touch a real Postgres instance.
-  Each test is wrapped in a SAVEPOINT and auto-rolled-back.
+  Each test gets a fresh in-memory engine so route-level commits are allowed.
 - ``redis_mock`` - in-memory fakeredis instance that replaces the real Redis
   client on app.state, covering the denylist and rate-limiter.
 - ``client`` - AsyncClient pointed at the FastAPI app with mock Redis injected.
@@ -21,14 +21,27 @@ Requirements (services/auth-service/requirements-test.txt):
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 import pytest_asyncio
 
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-from services.auth_service.app.main import app  # noqa: E402
+_SERVICE_DIR = Path(__file__).resolve().parents[1]
+_PROJECT_ROOT = _SERVICE_DIR.parents[1]
+
+for _path in (_PROJECT_ROOT, _SERVICE_DIR):
+    _path_str = str(_path)
+    if _path_str not in sys.path:
+        sys.path.insert(0, _path_str)
+
+from main import app  # noqa: E402
+from app.models import Tenant  # noqa: E402
 from shared.db.session import Base, get_db  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -38,9 +51,9 @@ from shared.db.session import Base, get_db  # noqa: E402
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture
 async def engine():
-    """Create a shared in-memory SQLite engine for the whole test session."""
+    """Create an isolated in-memory SQLite engine for each test."""
     _engine = create_async_engine(TEST_DATABASE_URL, echo=False)
     async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -60,9 +73,15 @@ async def db_session(engine):
         engine, class_=AsyncSession, expire_on_commit=False
     )
     async with async_session() as session:
-        async with session.begin_nested():  # SAVEPOINT
-            yield session
-        await session.rollback()
+        result = await session.execute(
+            select(Tenant).where(Tenant.slug == "test-tenant")
+        )
+        if result.scalar_one_or_none() is None:
+            session.add(
+                Tenant(slug="test-tenant", name="Test Tenant", is_active=True)
+            )
+            await session.commit()
+        yield session
 
 
 # ---------------------------------------------------------------------------

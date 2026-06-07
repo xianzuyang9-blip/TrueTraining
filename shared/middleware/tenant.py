@@ -126,6 +126,10 @@ class TenantMiddleware(BaseHTTPMiddleware):
     from state rather than decoding again.
     """
 
+    def __init__(self, app, require_tenant: bool = True):
+        super().__init__(app)
+        self.require_tenant = require_tenant
+
     async def dispatch(self, request: Request, call_next) -> Response:
         authorization: Optional[str] = request.headers.get("Authorization")
 
